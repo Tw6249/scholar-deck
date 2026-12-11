@@ -14,6 +14,7 @@ from pathlib import Path
 import pymupdf as fitz
 from PIL import Image
 
+from .pptx_native import _em_width
 from .typst_runtime import compile_typst_file
 
 from ..models import BuildArtifact, ContentBlock, PresentationIR, PresentationUnit, ThemePack, ThemeTokens
@@ -680,6 +681,8 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
   nav-items: (),
   active-idx: -1,
   title: [],
+  takeaway: none,
+  takeaway-size: 13.2pt,
   footnote: [],
   page-str: [],
   body,
@@ -718,9 +721,18 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
             #text(font: sd-head-font, size: 17.5pt, weight: "bold", fill: sd-fg)[#title]
             #v(6pt)
             // Accent stub laid over a full-measure hairline: the rule stays inside the text block (the old ltr stack ran 56pt past the margin).
-            #block(width: 100%, height: 1.8pt)[
+            // below: 0pt so the takeaway gap is only the explicit #v() (a trailing weak spacing collapses anyway when there is no takeaway).
+            #block(width: 100%, height: 1.8pt, below: 0pt)[
               #place(horizon + left)[#line(length: 100%, stroke: 0.6pt + sd-border)]
               #place(horizon + left)[#rect(width: 56pt, height: 1.8pt, fill: sd-primary, stroke: none)]
+            ]
+            // Takeaway line (unit subtitle): one sentence to keep from the slide, behind a thin primary bar.
+            #if takeaway != none [
+              #v(8pt)
+              #block(width: 100%, above: 0pt, inset: (left: 9pt, y: 1.5pt), stroke: (left: 2.2pt + sd-primary))[
+                #set par(leading: 0.42em)
+                #text(size: takeaway-size, fill: sd-fg)[#takeaway]
+              ]
             ]
           ],
           // Body starts at a fixed distance under the title on every slide (was vertically centred, so it jumped between slides).
@@ -775,6 +787,24 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
       align(center, image(path, height: top-h)),
       v(gap),
       line(length: 100%, stroke: 0.6pt + sd-border),
+      v(gap),
+      bottom,
+    )
+  }})
+}}
+
+// Two figures side by side (column widths proportional to aspect ratio, so equal heights) over a bottom block;
+// the pair gets the height the bottom block leaves, so a table underneath is never squeezed into the footer.
+#let sd-dual-over(p0, ar0, p1, ar1, bottom, gutter: 14pt, gap: 9pt) = {{
+  layout(sz => {{
+    let bot-h = measure(block(width: sz.width, bottom)).height
+    let top-h = calc.max(sz.height * 0.30, calc.min((sz.width - gutter) / (ar0 + ar1), sz.height - bot-h - 2 * gap - 4pt))
+    stack(
+      dir: ttb,
+      align(center, grid(columns: (top-h * ar0, top-h * ar1), column-gutter: gutter, align: top,
+        image(p0, height: top-h), image(p1, height: top-h))),
+      v(gap),
+      line(length: 100%, stroke: 0.5pt + sd-border),
       v(gap),
       bottom,
     )
@@ -1349,7 +1379,15 @@ class TypstTouyingCompiler:
                 v0 = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, horizontal_points=True)
                 v1 = self._render_block_typ(unit.blocks[1], tokens, assets_dir, out_dir, horizontal_points=True)
                 top = f"#grid(columns: (1.08fr, 1fr), column-gutter: 14pt, align: horizon,\n  [{v0}],\n  [{v1}],\n)"
-            if has_note:
+            if has_note and im0 is not None and im1 is not None:
+                # A table stacked under the figures uses the compact row style, as other stacked tables do.
+                nt = self._render_block_typ(
+                    unit.blocks[2], tokens, assets_dir, out_dir, compact_stack=(unit.blocks[2].type == "table")
+                )
+                body_code = (
+                    f'#sd-dual-over("{_typ_str(im0[0])}", {im0[1]:.4f}, "{_typ_str(im1[0])}", {im1[1]:.4f}, [{nt}])'
+                )
+            elif has_note:
                 nt = self._render_block_typ(unit.blocks[2], tokens, assets_dir, out_dir)
                 body_code = f"{top}\n#v(10pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(8pt)\n{nt}"
             else:
@@ -1525,12 +1563,18 @@ class TypstTouyingCompiler:
                 main_tot = sum(1 for u in ir.units if u.role != "backup")
                 p_str = f"{slide_idx:02d} / {main_tot:02d}"
             nav_arr = "(" + ", ".join(f'"{_typ_str(s.title[:6])}"' for s in secs) + ("," if len(secs) == 1 else "") + ")"
+            takeaway = (unit.subtitle or "").strip() if unit.role in {"main", "backup"} else ""
+            tk_arg = ""
+            if takeaway:
+                tk_size = "13.2pt" if _em_width(takeaway) <= 56.0 else "12.3pt"
+                tk_arg = f'  takeaway: [{_typ_rich(takeaway)}],\n  takeaway-size: {tk_size},\n'
             return (
                 f'#univ-slide(\n'
                 f'  left-badge: [{_typ_escape(left_b)}],\n'
                 f'  nav-items: {nav_arr},\n'
                 f'  active-idx: {act_i},\n'
                 f'  title: [{_typ_rich(unit.assertion)}],\n'
+                f'{tk_arg}'
                 f'  footnote: [{_typ_rich(footnote)}],\n'
                 f'  page-str: [{_typ_escape(p_str)}],\n'
                 f')[\n{body_code}\n]\n'

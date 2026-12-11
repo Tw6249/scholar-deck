@@ -663,6 +663,15 @@ def _estimate_wrapped_lines(text: str, w_in: float, font_pt: float) -> int:
     return total_lines
 
 
+def _em_width(text: str) -> float:
+    """Rough rendered width in em of text with inline $...$ math: CJK and full-width glyphs 1 em, the rest 0.55 em."""
+    s = str(text or "")
+    s = re.sub(r"\\(?:mathrm|mathbf|boldsymbol|text|tilde|hat|bar|vec)\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\[A-Za-z]+", "x", s)
+    s = re.sub(r"[\$\{\}\^_\\]", "", s)
+    return sum(1.0 if (ord(ch) > 0x2E7F or 0xFF00 <= ord(ch) <= 0xFFEF) else 0.55 for ch in s.strip())
+
+
 def _visible_math_len(text: str) -> int:
     """Estimates visual glyph count of text containing inline $...$ LaTeX (e.g. '$\\lambda_2 \\ge 1.15$' -> ~7)."""
     s = str(text or "")
@@ -1018,6 +1027,21 @@ class PptxNativeCompiler:
             _add_rule(slide, margin_x, 1.24, inner_w, 0.010, tokens.border, name="SD_TitleRule")
             _add_rule(slide, margin_x, 1.235, 0.90, 0.025, tokens.primary, name="SD_TitleAccent")
 
+            # Takeaway line: the unit's subtitle, one sentence the audience should keep from this slide. Dark body
+            # text behind a thin primary bar, one line at 15 pt when it fits, otherwise two lines at 14 pt.
+            body_y0 = 1.40
+            takeaway = (unit.subtitle or "").strip() if unit.role in {"main", "backup"} else ""
+            if takeaway:
+                one_line = _em_width(takeaway) <= 56.0
+                tk_pt, tk_h, tk_y = (15.0, 0.34, 1.36) if one_line else (14.0, 0.60, 1.36)
+                _add_rule(slide, margin_x, tk_y + 0.04, 0.045, tk_h - 0.07, tokens.primary, name="SD_TakeawayBar")
+                _add_rich_textbox(
+                    slide, margin_x + 0.17, tk_y, inner_w - 0.17, tk_h, takeaway, omml_map,
+                    size_pt=tk_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                    line_spacing=1.10, math_color=tokens.primary, name="SD_Takeaway",
+                )
+                body_y0 = tk_y + tk_h + 0.13
+
             # Minimal Academic Footer: thin hairline + left source citation + right slide number ONLY (ZERO transition_cue!)
             _add_rule(slide, margin_x, h_in - 0.46, inner_w, 0.008, tokens.border, name="SD_FooterRule")
             foot_y = h_in - 0.39
@@ -1039,7 +1063,7 @@ class PptxNativeCompiler:
                 size_pt=11.0, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
                 bold=True, align=PP_ALIGN.RIGHT, name="SD_FooterRight",
             )
-            return 1.40
+            return body_y0
 
         # 1. Persistent Top Narrative Stepper (editorial mode)
         sections = ir.narrative_arc.sections

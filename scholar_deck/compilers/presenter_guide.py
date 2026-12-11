@@ -199,7 +199,9 @@ class PresenterGuideCompiler:
             md += ["### 全局叙事逻辑与控场策略", "", ir.narrative_arc.storyline_overview.strip(), ""]
 
         if ir.narrative_arc.core_contributions:
-            md += ["### 听众离场时最应记住的三大核心贡献", ""]
+            n_c = len(ir.narrative_arc.core_contributions)
+            cn = "一二三四五六七八九十"[n_c - 1] if 1 <= n_c <= 10 else str(n_c)
+            md += [f"### 听众离场时最应记住的{cn}项核心贡献", ""]
             for i, c in enumerate(ir.narrative_arc.core_contributions, start=1):
                 md.append(f"{i}. {c}")
             md.append("")
