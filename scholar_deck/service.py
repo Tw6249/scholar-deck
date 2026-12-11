@@ -277,9 +277,15 @@ class ScholarDeckService:
 
         artifacts: list[dict[str, Any]] = []
         snapshots: dict[str, Any] = {}
+        # Slide engines see slide_caption in place of caption; the guide keeps the full captions.
+        slide_ir = ir.model_copy(deep=True)
+        for u in slide_ir.units:
+            for b in u.blocks:
+                if b.slide_caption is not None:
+                    b.caption = b.slide_caption
         for tgt in effective_targets:
             compiler = self.registry.compiler(tgt)
-            art: BuildArtifact = compiler.compile(ir, theme, dw.assets_dir, dw.build_dir)
+            art: BuildArtifact = compiler.compile(ir if tgt == "guide" else slide_ir, theme, dw.assets_dir, dw.build_dir)
             if tgt == "pptx" and apply_morph:
                 morph_res = self.bridge.apply_morph_transitions(Path(art.output_path))
                 art.metadata["morph"] = morph_res

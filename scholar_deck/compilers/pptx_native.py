@@ -499,7 +499,19 @@ def _append_rich_runs(
         pPr = p._p.get_or_add_pPr()
         pPr.set("eaLnBrk", "1")
         pPr.set("hangingPunct", "1")
-    for kind, val in parse_rich_math_segments(text):
+    segs = list(parse_rich_math_segments(text))
+    # PowerPoint pads an inline equation on both sides; an ASCII space between it and a CJK character doubles the gap.
+    def _cjk(ch: str) -> bool:
+        return bool(ch) and ord(ch) >= 0x2E80
+    for k, (kind, val) in enumerate(segs):
+        if kind == "math" or not val:
+            continue
+        if k + 1 < len(segs) and segs[k + 1][0] == "math" and val.endswith(" ") and _cjk(val.rstrip(" ")[-1:]):
+            val = val.rstrip(" ")
+        if k > 0 and segs[k - 1][0] == "math" and val.startswith(" ") and _cjk(val.lstrip(" ")[:1]):
+            val = val.lstrip(" ")
+        segs[k] = (kind, val)
+    for kind, val in segs:
         if kind == "math":
             omml_xml = omml_map.get(val)
             if omml_xml:
@@ -576,6 +588,44 @@ def _add_rich_textbox(
                 r_zw.text = "\u200b"
                 _set_run_font(r_zw, size_pt=max(6.0, size_pt * 0.5), color=color, ea_font=ea_font, latin_font=latin_font)
     return tb
+
+
+_PPR_BULLET_SUCCESSORS = ("tabLst", "defRPr", "extLst")
+
+
+def _apply_hanging_bullet(p: Any, *, char: str | None, color: str, indent_in: float, size_pct: int = 100) -> None:
+    """Native PowerPoint bullet with a hanging indent, so wrapped lines align with the text, not the marker.
+
+    char=None indents the paragraph to the same text edge without a marker (continuation of the bullet above).
+    """
+    pPr = p._p.get_or_add_pPr()
+    emu = int(round(indent_in * 914400))
+    pPr.set("marL", str(emu))
+    pPr.set("indent", str(-emu) if char else "0")
+    for tag in ("buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont", "buNone", "buAutoNum", "buChar", "buBlip"):
+        for old in pPr.findall(qn(f"a:{tag}")):
+            pPr.remove(old)
+    if not char:
+        bu_none = etree.Element(qn("a:buNone"))
+        insert_at = len(pPr)
+        for idx, child in enumerate(pPr):
+            if etree.QName(child).localname in _PPR_BULLET_SUCCESSORS:
+                insert_at = idx
+                break
+        pPr.insert(insert_at, bu_none)
+        return
+    bu_clr = etree.Element(qn("a:buClr"))
+    etree.SubElement(bu_clr, qn("a:srgbClr"), val=color.strip().lstrip("#").upper())
+    bu_sz = etree.Element(qn("a:buSzPct"), val=str(int(size_pct * 1000)))
+    bu_font = etree.Element(qn("a:buFont"), typeface="Arial")
+    bu_char = etree.Element(qn("a:buChar"), char=char)
+    insert_at = len(pPr)
+    for idx, child in enumerate(pPr):
+        if etree.QName(child).localname in _PPR_BULLET_SUCCESSORS:
+            insert_at = idx
+            break
+    for off, el in enumerate((bu_clr, bu_sz, bu_font, bu_char)):
+        pPr.insert(insert_at + off, el)
 
 
 def _add_rule(slide: Any, x: float, y: float, w: float, h: float, color: str, *, name: str | None = None) -> Any:
@@ -658,8 +708,10 @@ def _image_aspect(img_path: Path) -> float:
         return 1.6
 
 
-def _add_fitted_picture(slide: Any, img_path: Path, x: float, y: float, max_w: float, max_h: float) -> tuple[float, float, float, float]:
-    """Fits picture inside box preserving aspect ratio; returns placed (cx, cy, w, h)."""
+def _add_fitted_picture(
+    slide: Any, img_path: Path, x: float, y: float, max_w: float, max_h: float, *, valign: str = "middle"
+) -> tuple[float, float, float, float]:
+    """Fits picture inside box preserving aspect ratio; returns placed (cx, cy, w, h). valign: 'top' or 'middle'."""
     with Image.open(img_path) as im:
         iw, ih = im.size
     if iw <= 0 or ih <= 0:
@@ -673,7 +725,7 @@ def _add_fitted_picture(slide: Any, img_path: Path, x: float, y: float, max_w: f
         h = max_h
         w = h * aspect
     cx = x + (max_w - w) / 2.0
-    cy = y + (max_h - h) / 2.0
+    cy = y if valign == "top" else y + (max_h - h) / 2.0
     slide.shapes.add_picture(str(img_path), Inches(cx), Inches(cy), width=Inches(w), height=Inches(h))
     return (cx, cy, w, h)
 
@@ -934,8 +986,8 @@ class PptxNativeCompiler:
                 cur_sec_name = sec_title_map.get(unit.section_id, "")
                 left_lbl = f"CUG  |  {inst}" + (f" · {cur_sec_name}" if cur_sec_name else "")
             _add_rich_textbox(
-                slide, margin_x, 0.14, 5.10, 0.34, left_lbl, omml_map,
-                size_pt=11.0, color="FFFFFF", ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                slide, margin_x, 0.13, 5.10, 0.34, left_lbl, omml_map,
+                size_pt=12.0, color="FFFFFF", ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
                 bold=True, valign=MSO_ANCHOR.MIDDLE, name="SD_Nav",
             )
             # Right 6-segment minimalist progress navigation bar inside deep blue bar
@@ -949,7 +1001,7 @@ class PptxNativeCompiler:
                     short_t = sec.title[:6]
                     _add_rich_textbox(
                         slide, sx, 0.13, seg_w - 0.04, 0.32, f"{s_i:02d} {short_t}", omml_map,
-                        size_pt=8.8, color="FFFFFF" if is_cur else "A9C4E2",
+                        size_pt=10.5, color="FFFFFF" if is_cur else "BFD3EA",
                         ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
                         bold=is_cur, align=PP_ALIGN.CENTER, valign=MSO_ANCHOR.MIDDLE, name="SD_Meta",
                     )
@@ -968,12 +1020,12 @@ class PptxNativeCompiler:
 
             # Minimal Academic Footer: thin hairline + left source citation + right slide number ONLY (ZERO transition_cue!)
             _add_rule(slide, margin_x, h_in - 0.46, inner_w, 0.008, tokens.border, name="SD_FooterRule")
-            foot_y = h_in - 0.38
+            foot_y = h_in - 0.39
             if unit.footnote_citations:
                 cite_txt = "  ·  ".join(unit.footnote_citations[:3])
                 _add_rich_textbox(
-                    slide, margin_x, foot_y, inner_w * 0.76, 0.26, cite_txt, omml_map,
-                    size_pt=9.2, color=tokens.subtle, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                    slide, margin_x, foot_y, inner_w * 0.80, 0.28, cite_txt, omml_map,
+                    size_pt=10.5, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
                     italic=False, name="SD_Footnote",
                 )
             main_total = sum(1 for u in ir.units if u.role != "backup")
@@ -983,11 +1035,11 @@ class PptxNativeCompiler:
             else:
                 page_txt = f"{slide_idx:02d} / {main_total:02d}"
             _add_rich_textbox(
-                slide, margin_x + inner_w * 0.78, foot_y, inner_w * 0.22, 0.26, page_txt, omml_map,
-                size_pt=9.5, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                slide, margin_x + inner_w * 0.80, foot_y, inner_w * 0.20, 0.28, page_txt, omml_map,
+                size_pt=11.0, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
                 bold=True, align=PP_ALIGN.RIGHT, name="SD_FooterRight",
             )
-            return 1.36
+            return 1.40
 
         # 1. Persistent Top Narrative Stepper (editorial mode)
         sections = ir.narrative_arc.sections
@@ -1119,22 +1171,27 @@ class PptxNativeCompiler:
     def _estimate_block_height(self, block: ContentBlock, w: float, assets_dir: Path, tokens: ThemeTokens) -> float:
         """Estimates natural editorial height (in inches) for optical vertical centering."""
         if block.type == "key_points":
-            n = len(block.items[:6])
-            per = 0.72 if w < 5.5 else 0.54
-            return (0.38 if block.title else 0.0) + max(0.8, n * per)
+            items = block.items[:6]
+            body_pt = 15.0
+            line_h = body_pt * 1.22 * 1.2 / 72.0
+            tot = 0.0
+            for it in items:
+                txt = (str(it.get("claim", "")) + "：" + str(it.get("detail", ""))) if isinstance(it, dict) else str(it)
+                tot += _estimate_wrapped_lines(txt, max(1.2, w - body_pt * 1.45 / 72.0), body_pt * 1.03) * line_h + 12 / 72.0
+            return (0.38 if block.title else 0.0) + max(0.8, tot)
         if block.type == "table":
             return (0.36 if block.title else 0.0) + 0.44 + 0.42 * min(8, len(block.rows))
         if block.type == "theorem":
-            stmt_lines = _estimate_wrapped_lines(block.body, w - 0.42, 12.4)
+            stmt_lines = _estimate_wrapped_lines(block.body, w - 0.42, 14.3)
             stmt_paras = max(1, len(block.body.strip().split("\n"))) if block.body.strip() else 0
             eq_part = 0.96 if block.latex else 0.0
-            proof_lines = _estimate_wrapped_lines(block.proof_sketch, w - 0.42, 11.2)
+            proof_lines = _estimate_wrapped_lines(block.proof_sketch, w - 0.42, 13.3)
             return min(
-                4.8,
-                0.50
-                + (stmt_lines * 0.25 + max(0, stmt_paras - 1) * 0.10 if stmt_lines else 0.0)
+                5.4,
+                0.54
+                + (stmt_lines * 0.285 + max(0, stmt_paras - 1) * 0.10 if stmt_lines else 0.0)
                 + eq_part
-                + (0.16 + proof_lines * 0.23 if proof_lines else 0.0)
+                + (0.16 + proof_lines * 0.265 if proof_lines else 0.0)
                 + 0.20,
             )
         if block.type == "algorithm":
@@ -1149,8 +1206,8 @@ class PptxNativeCompiler:
                 term_h = 0.24 + rows * 0.62
             return 1.38 + term_h
         if block.type in {"callout", "quote"}:
-            lines = max(2, _estimate_wrapped_lines(block.body, max(1.5, w - 0.22), 13.0))
-            return max(0.86, (0.32 if block.title else 0.08) + lines * 0.27 + 0.12)
+            lines = max(2, _estimate_wrapped_lines(block.body, max(1.5, w - 0.22), 14.3))
+            return max(0.86, (0.36 if block.title else 0.08) + lines * 0.30 + 0.12)
         if block.type == "metric_callouts":
             n = min(4, len(block.items))
             if w < 6.0:
@@ -1180,6 +1237,7 @@ class PptxNativeCompiler:
         *,
         horizontal_points: bool = False,
         univ_mode: bool = False,
+        img_valign: str = "middle",
     ) -> None:
         if block.type == "key_points":
             items = block.items[:6]
@@ -1188,8 +1246,8 @@ class PptxNativeCompiler:
                 n_cols = min(4, len(items))
                 gap = 0.30 if n_cols >= 4 else 0.42
                 col_w = (w - gap * (n_cols - 1)) / n_cols
-                lead_pt = 12.6 if n_cols >= 4 else 13.5
-                det_pt = 11.6 if n_cols >= 4 else 12.5
+                lead_pt = 14.0 if n_cols >= 4 else 14.5
+                det_pt = 13.0 if n_cols >= 4 else 14.0
                 for idx, item in enumerate(items[:n_cols]):
                     cx = x + idx * (col_w + gap)
                     if idx > 0:
@@ -1197,13 +1255,16 @@ class PptxNativeCompiler:
                     if isinstance(item, dict):
                         lead = str(item.get("claim") or item.get("title") or "")
                         detail = str(item.get("detail") or item.get("text") or "")
+                        lead_lines = max(1, _estimate_wrapped_lines(lead, col_w, lead_pt * 1.05))
+                        lead_h = lead_lines * lead_pt * 1.22 / 72.0 + 0.04
                         _add_rich_textbox(
-                            slide, cx, y, col_w, 0.34, lead, omml_map,
+                            slide, cx, y, col_w, lead_h, lead, omml_map,
                             size_pt=lead_pt, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                            line_spacing=1.1,
                         )
                         _add_rich_textbox(
-                            slide, cx, y + 0.36, col_w, max(0.5, h - 0.36), detail, omml_map,
-                            size_pt=det_pt, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.28,
+                            slide, cx, y + lead_h + 0.06, col_w, max(0.5, h - lead_h - 0.06), detail, omml_map,
+                            size_pt=det_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.22,
                         )
                     else:
                         _add_rich_textbox(
@@ -1224,28 +1285,20 @@ class PptxNativeCompiler:
             tf.word_wrap = True
             tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0)
             if univ_mode:
+                # Projection floor: list text never drops below 14 pt (defense outline rule); fit is handled by editing copy, not shrinking type.
                 total_vis = sum(_visible_math_len(str(it.get("claim", "")) + str(it.get("detail", "")) if isinstance(it, dict) else str(it)) for it in items)
-                if len(items) >= 4 and total_vis > 160:
-                    body_pt = 12.8
-                elif len(items) <= 4 and total_vis <= 240 and h >= 3.2:
-                    body_pt = 14.8
-                elif h >= 2.4:
-                    body_pt = 14.0
-                else:
-                    body_pt = 13.0
-                dot_txt = "▪  "
+                body_pt = 15.0 if (total_vis <= 200 and h >= 3.0) else 14.0
+                dot_char = "▪"
                 dot_col = tokens.primary
             else:
                 body_pt = 14.0 if len(items) <= 4 else 13.0
-                dot_txt = "—  "
+                dot_char = "—"
                 dot_col = tokens.accent
             for idx, item in enumerate(items):
                 p = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
-                p.space_after = Pt(11 if len(items) <= 3 else (6 if body_pt <= 13.0 else 8))
-                p.line_spacing = 1.26 if univ_mode else 1.28
-                r_dot = p.add_run()
-                r_dot.text = dot_txt
-                _set_run_font(r_dot, size_pt=body_pt, color=dot_col, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, bold=True)
+                p.space_after = Pt(12 if len(items) <= 3 else 9)
+                p.line_spacing = 1.22 if univ_mode else 1.28
+                _apply_hanging_bullet(p, char=dot_char, color=dot_col, indent_in=body_pt * 1.45 / 72.0, size_pct=90)
                 if isinstance(item, dict):
                     lead = str(item.get("claim") or item.get("title") or "")
                     detail = str(item.get("detail") or item.get("text") or "")
@@ -1335,16 +1388,20 @@ class PptxNativeCompiler:
             cur_y = y
             if block.title:
                 _add_rich_textbox(
-                    slide, x, cur_y, w, 0.32, block.title, omml_map,
-                    size_pt=12.5, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                    slide, x, cur_y, w, 0.34, block.title, omml_map,
+                    size_pt=13.5, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
                 )
-                cur_y += 0.36
+                cur_y += 0.40
             n_cols = len(headers) if headers else len(rows[0])
             n_rows = (1 if headers else 0) + len(rows)
             avail_h = max(0.9, h - (cur_y - y) - 0.06)
             dense_tbl = n_rows >= 9
-            compact_tbl = horizontal_points or dense_tbl or (avail_h / max(1, n_rows) < 0.39)
-            ideal_row_h = 0.29 if dense_tbl else (0.34 if compact_tbl else 0.42)
+            compact_tbl = horizontal_points or dense_tbl or (avail_h / max(1, n_rows) < 0.42)
+            roomy_tbl = univ_mode and not compact_tbl and avail_h / max(1, n_rows) >= 0.72
+            ideal_row_h = (
+                min(0.80, max(0.62, avail_h / max(1, n_rows) * 0.80)) if roomy_tbl
+                else (0.33 if dense_tbl else (0.38 if compact_tbl else 0.46))
+            )
             tbl_h = min(avail_h, ideal_row_h * n_rows + 0.04)
             per_row_h = max(0.24, tbl_h / max(1, n_rows))
             tbl_shape = slide.shapes.add_table(n_rows, n_cols, Inches(x), Inches(cur_y), Inches(w), Inches(tbl_h))
@@ -1370,11 +1427,31 @@ class PptxNativeCompiler:
                 old_style = tblPr.find(qn("a:tableStyleId"))
                 if old_style is not None:
                     tblPr.remove(old_style)
-            hdr_pt = 9.8 if dense_tbl else (10.5 if compact_tbl else 11.5)
-            cell_pt = 9.3 if dense_tbl else (10.0 if compact_tbl else 11.2)
+            hdr_pt = 14.5 if roomy_tbl else (12.0 if dense_tbl else (12.5 if compact_tbl else 13.5))
+            cell_pt = 14.0 if roomy_tbl else (11.5 if dense_tbl else (12.0 if compact_tbl else 13.0))
+            # Short label column (e.g. a CJK row heading): widen it so the label stays on one line, if that costs < 30 % of the width.
+            if n_cols >= 3:
+                lbl_vals = ([headers[0]] if headers else []) + [str(r[0]) for r in rows if r]
+                lbl_len = max((_visible_math_len(v) for v in lbl_vals), default=0)
+                need0 = lbl_len * (max(hdr_pt, cell_pt) / 72.0) * 1.04 + 0.22
+                cur0 = tbl.columns[0].width / 914400.0
+                if cur0 < need0 <= 0.30 * w:
+                    rest_old = w - cur0
+                    rest_new = w - need0
+                    tbl.columns[0].width = Inches(need0)
+                    for c_i in range(1, n_cols):
+                        tbl.columns[c_i].width = Inches(tbl.columns[c_i].width / 914400.0 * rest_new / rest_old)
             pad_v = Inches(0.02 if dense_tbl else (0.03 if compact_tbl else 0.05))
-            pad_h = Inches(0.055 if dense_tbl else 0.07)
+            pad_h = Inches(0.06 if dense_tbl else 0.08)
             hi_rows = set(block.highlight_rows)
+            # Column alignment: first column and prose columns flush-left (multi-line CJK prose is hard to read centred);
+            # columns that are mostly numbers / short codes are centred.
+            col_align: list[Any] = []
+            for c_i in range(n_cols):
+                vals = [str(r[c_i]) for r in rows if c_i < len(r) and str(r[c_i]).strip()]
+                cjk_heavy = sum(1 for v in vals if sum(1 for ch in v if ord(ch) > 0x2E80) >= 6)
+                is_prose = c_i == 0 or (vals and cjk_heavy / len(vals) >= 0.5)
+                col_align.append(PP_ALIGN.LEFT if is_prose else PP_ALIGN.CENTER)
             r_offset = 0
             if headers:
                 for c_i, htxt in enumerate(headers):
@@ -1386,7 +1463,7 @@ class PptxNativeCompiler:
                     cell.margin_left = cell.margin_right = pad_h
                     _set_cell_borders(cell, top=(tokens.fg, 19050), bottom=(tokens.fg, 10795))
                     p = cell.text_frame.paragraphs[0]
-                    p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.CENTER
+                    p.alignment = col_align[c_i] if c_i < len(col_align) else PP_ALIGN.CENTER
                     _append_rich_runs(
                         p, str(htxt), omml_map,
                         size_pt=hdr_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, bold=True,
@@ -1409,7 +1486,7 @@ class PptxNativeCompiler:
                         bottom=(tokens.fg, 19050) if is_last else (tokens.border, 5080),
                     )
                     p = cell.text_frame.paragraphs[0]
-                    p.alignment = PP_ALIGN.LEFT if c_i == 0 else PP_ALIGN.CENTER
+                    p.alignment = col_align[c_i] if c_i < len(col_align) else PP_ALIGN.CENTER
                     _append_rich_runs(
                         p, val, omml_map,
                         size_pt=cell_pt,
@@ -1424,13 +1501,16 @@ class PptxNativeCompiler:
             is_secondary = block.env_kind in {"Assumption", "Remark"}
             spine_col = tokens.accent if is_secondary else tokens.primary
             inner_w = w - 0.40
-            stmt_lines = _estimate_wrapped_lines(block.body, inner_w, 12.4)
+            stmt_pt, proof_pt, thm_hdr_pt = 14.0, 13.0, 14.0
+            stmt_lines = _estimate_wrapped_lines(block.body, inner_w, stmt_pt * 1.02)
             stmt_paras = max(1, len(block.body.strip().split("\n"))) if block.body.strip() else 0
-            stmt_h = (stmt_lines * 0.255 + max(0, stmt_paras - 1) * 0.11 + 0.04) if stmt_lines else 0.0
+            stmt_h = (stmt_lines * stmt_pt * 1.22 * 1.2 / 72.0 + max(0, stmt_paras - 1) * 0.11 + 0.04) if stmt_lines else 0.0
             eq_h = 0.96 if block.latex else 0.0
-            proof_lines = _estimate_wrapped_lines(block.proof_sketch, inner_w, 11.2)
-            proof_h = (proof_lines * 0.24 + 0.16) if proof_lines else 0.0
-            total_h = min(h, max(1.15, 0.50 + stmt_h + eq_h + proof_h + 0.16))
+            proof_lines = _estimate_wrapped_lines(block.proof_sketch, inner_w, proof_pt * 1.02)
+            proof_h = (proof_lines * proof_pt * 1.22 * 1.2 / 72.0 + 0.16) if proof_lines else 0.0
+            hdr_lines = max(1, _estimate_wrapped_lines(block.env_label or block.title or block.env_kind, inner_w, thm_hdr_pt * 1.05))
+            hdr_extra = 0.27 * (hdr_lines - 1)
+            total_h = min(h, max(1.15, 0.54 + hdr_extra + stmt_h + eq_h + proof_h + 0.16))
 
             _add_soft_band(slide, x, y, w, total_h, tokens.surface)
             _add_rule(slide, x, y, w, 0.010, tokens.border)
@@ -1440,24 +1520,42 @@ class PptxNativeCompiler:
             hdr_txt = block.env_label or block.title or block.env_kind
             cur_y = y + 0.13
             _add_rich_textbox(
-                slide, x + 0.22, cur_y, inner_w, 0.28, hdr_txt, omml_map,
-                size_pt=12.0, color=spine_col, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                slide, x + 0.22, cur_y, inner_w, 0.30 + hdr_extra, hdr_txt, omml_map,
+                size_pt=thm_hdr_pt, color=spine_col, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
                 math_color=spine_col,
             )
-            cur_y += 0.34
+            cur_y += 0.38 + hdr_extra
             if block.body:
                 tb_s = slide.shapes.add_textbox(Inches(x + 0.22), Inches(cur_y), Inches(inner_w), Inches(max(0.30, stmt_h)))
                 tf_s = tb_s.text_frame
                 tf_s.word_wrap = True
                 tf_s.margin_left = tf_s.margin_right = tf_s.margin_top = tf_s.margin_bottom = Inches(0)
-                paras = [ln.strip() for ln in block.body.strip().split("\n") if ln.strip()]
+                raw_paras = [ln.rstrip() for ln in block.body.strip("\n").split("\n") if ln.strip()]
+                paras = [ln.strip() for ln in raw_paras]
+                # Role of each line: "bullet" ("• ..."), "cont" (indented line right after a bullet), or "plain".
+                roles: list[str] = []
+                for raw, pln in zip(raw_paras, paras):
+                    if pln.startswith("•"):
+                        roles.append("bullet")
+                    elif roles and roles[-1] in {"bullet", "cont"} and raw[:1] in {" ", "\t", "\u3000"}:
+                        roles.append("cont")
+                    else:
+                        roles.append("plain")
                 for p_i, pln in enumerate(paras):
                     p = tf_s.paragraphs[0] if p_i == 0 else tf_s.add_paragraph()
-                    p.space_after = Pt(7 if len(paras) > 1 else 2)
-                    p.line_spacing = 1.26
+                    nxt_cont = p_i + 1 < len(paras) and roles[p_i + 1] == "cont"
+                    p.space_after = Pt(2 if nxt_cont else (7 if len(paras) > 1 else 2))
+                    p.line_spacing = 1.22
+                    # "• ..." gets a real hanging bullet so wrapped lines align with the text;
+                    # an indented line right after a bullet continues it at the same text edge.
+                    if roles[p_i] == "bullet":
+                        pln = pln.lstrip("•").strip()
+                        _apply_hanging_bullet(p, char="•", color=spine_col, indent_in=stmt_pt * 1.2 / 72.0, size_pct=100)
+                    elif roles[p_i] == "cont":
+                        _apply_hanging_bullet(p, char=None, color=spine_col, indent_in=stmt_pt * 1.2 / 72.0)
                     _append_rich_runs(
                         p, pln, omml_map,
-                        size_pt=12.2, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                        size_pt=stmt_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
                     )
                 cur_y += stmt_h + 0.02
             if block.latex:
@@ -1481,7 +1579,7 @@ class PptxNativeCompiler:
                 _add_rich_textbox(
                     slide, x + 0.22, cur_y, inner_w, max(0.28, total_h - (cur_y - y) - 0.08),
                     proof_txt, omml_map,
-                    size_pt=11.2, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.24,
+                    size_pt=proof_pt, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.22,
                 )
 
         elif block.type == "algorithm":
@@ -1659,20 +1757,21 @@ class PptxNativeCompiler:
                 "ok": tokens.ok,
                 "warn": tokens.warn,
             }.get(block.tone, tokens.primary)
-            est_lines = max(2, _estimate_wrapped_lines(block.body, max(1.5, w - 0.22), 13.0))
-            fit_h = min(h, max(0.84, (0.32 if block.title else 0.06) + est_lines * 0.27 + 0.10))
+            est_lines = max(2, _estimate_wrapped_lines(block.body, max(1.5, w - 0.22), 14.3))
+            tall_math = min(3, block.body.count("\\frac"))  # a stacked fraction makes its line taller
+            fit_h = min(h, max(0.84, (0.36 if block.title else 0.06) + est_lines * 0.30 + 0.10 + 0.14 * tall_math))
             _add_rule(slide, x, y + 0.03, 0.036, fit_h - 0.06, tone_color)
             cur_y = y
             if block.title:
                 _add_rich_textbox(
-                    slide, x + 0.18, cur_y, w - 0.22, 0.28, block.title, omml_map,
-                    size_pt=11.5, color=tone_color, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                    slide, x + 0.18, cur_y, w - 0.22, 0.30, block.title, omml_map,
+                    size_pt=14.0, color=tone_color, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
                 )
-                cur_y += 0.30
+                cur_y += 0.36
             _add_rich_textbox(
                 slide, x + 0.18, cur_y, w - 0.22, max(0.35, fit_h - (cur_y - y)), block.body, omml_map,
-                size_pt=13.0, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
-                italic=(block.type == "quote"), line_spacing=1.30,
+                size_pt=14.0, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                italic=(block.type == "quote"), line_spacing=1.24,
             )
 
         elif block.type == "chart_spec":
@@ -1707,7 +1806,7 @@ class PptxNativeCompiler:
                     else:
                         vh, vw = max_h, max_h * ar
                     vx = x + (max_w - vw) / 2.0
-                    vy = y + (max_h - vh) / 2.0
+                    vy = y if img_valign == "top" else y + (max_h - vh) / 2.0
                     mime = _VIDEO_MIMES.get(img_path.suffix.lower(), "video/mp4")
                     mv = slide.shapes.add_movie(
                         str(img_path),
@@ -1727,11 +1826,11 @@ class PptxNativeCompiler:
                     )
                 else:
                     # Native picture insertion preserves animated .gif frames as well as static PNG/JPG!
-                    _add_fitted_picture(slide, img_path, x, y, w, h - cap_h)
+                    _add_fitted_picture(slide, img_path, x, y, w, h - cap_h, valign=img_valign)
             if block.caption:
                 _add_rich_textbox(
                     slide, x, y + h - 0.28, w, 0.26, block.caption, omml_map,
-                    size_pt=10.0, color=tokens.subtle, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, align=PP_ALIGN.CENTER,
+                    size_pt=11.0, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, align=PP_ALIGN.CENTER,
                     name="SD_Caption",
                 )
 
@@ -1806,13 +1905,13 @@ class PptxNativeCompiler:
                     if idx > 1:
                         _add_rule(slide, cx - 0.12, h_in - 0.98, 0.010, 0.74, tokens.border)
                     _add_rich_textbox(
-                        slide, cx, h_in - 1.00, col_w - 0.16, 0.24, f"PART {idx:02d}", omml_map,
-                        size_pt=8.5, color=tokens.primary, ea_font=tokens.mono_font, latin_font=tokens.mono_font, bold=True,
+                        slide, cx, h_in - 1.02, col_w - 0.16, 0.26, f"PART {idx:02d}", omml_map,
+                        size_pt=10.0, color=tokens.primary, ea_font=tokens.mono_font, latin_font=tokens.mono_font, bold=True,
                         name="SD_Meta",
                     )
                     _add_rich_textbox(
                         slide, cx, h_in - 0.72, col_w - 0.16, 0.50, sec.title, omml_map,
-                        size_pt=11.0, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, bold=True,
+                        size_pt=13.0, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, bold=True,
                     )
             return
 
@@ -2050,28 +2149,60 @@ class PptxNativeCompiler:
         # Single block: optically centered vertically inside canvas!
         block_shape_groups: list[list[int]] = []
 
-        def _render_tracked(blk: ContentBlock, bx: float, by: float, bw: float, bh: float, *, horizontal_points: bool = False) -> None:
+        def _render_tracked(
+            blk: ContentBlock, bx: float, by: float, bw: float, bh: float, *, horizontal_points: bool = False, img_valign: str = "middle"
+        ) -> None:
             before = {sh.shape_id for sh in slide.shapes}
-            self._render_block(slide, blk, bx, by, bw, bh, tokens, omml_map, assets_dir, horizontal_points=horizontal_points, univ_mode=univ_mode)
+            self._render_block(
+                slide, blk, bx, by, bw, bh, tokens, omml_map, assets_dir,
+                horizontal_points=horizontal_points, univ_mode=univ_mode, img_valign=img_valign,
+            )
             added = [sh.shape_id for sh in slide.shapes if sh.shape_id not in before]
             if added:
                 block_shape_groups.append(added)
 
+        def _static_visual_aspect(blk: ContentBlock) -> float | None:
+            if blk.type not in {"visual_ref", "diagram_spec", "chart_spec"} or blk.media_type == "video":
+                return None
+            p = self._resolve_block_asset(blk, tokens, assets_dir)
+            if not p or not p.is_file() or p.suffix.lower() in _VIDEO_EXTS:
+                return None
+            return _image_aspect(p)
+
+        # University mode: a wide figure (aspect >= 2) squeezed into the left 64% column ends up short and leaves the
+        # lower half of the slide empty; put it on top at full width and lay the points out in columns underneath.
+        if (
+            univ_mode
+            and intent == "figure_left_bullets_right"
+            and len(blocks) == 2
+            and blocks[1].type == "key_points"
+            and 2 <= len(blocks[1].items) <= 4
+            and (_static_visual_aspect(blocks[0]) or 0.0) >= 2.0
+        ):
+            intent = "visual_top_columns_bottom"
+
         if len(blocks) == 1:
             est_h = min(ch, self._estimate_block_height(blocks[0], cw, assets_dir, tokens))
-            pad_top = max(0.0, (ch - est_h) * 0.42) if blocks[0].type not in {"visual_ref", "chart_spec", "diagram_spec"} else 0.0
+            if blocks[0].type in {"visual_ref", "chart_spec", "diagram_spec"}:
+                pad_top = 0.0
+            elif univ_mode:
+                pad_top = max(0.0, min(0.45, (ch - est_h) * 0.30))
+            else:
+                pad_top = max(0.0, (ch - est_h) * 0.42)
             _render_tracked(blocks[0], x0, y0 + pad_top, cw, ch - pad_top)
         elif intent == "figure_left_bullets_right":
-            # Standard Engineering PhD Defense Backbone: Large HD thesis figure on left (63-65%) + >=15pt academic points on right (33-35%)
-            left_w = cw * 0.64
+            # Standard Engineering PhD Defense Backbone: Large HD thesis figure on left (64-65%) + >=14pt points on right.
+            # Both columns start at the same top edge so the figure and the first point line up.
+            # A theorem on the right needs the width more than the (usually squarish) figure on the left does.
+            left_w = cw * (0.55 if (univ_mode and len(blocks) > 1 and blocks[1].type == "theorem") else 0.645)
             gap = 0.34
             right_x = x0 + left_w + gap
             right_w = cw - left_w - gap
-            _render_tracked(blocks[0], x0, y0, left_w, ch)
-            _add_rule(slide, x0 + left_w + gap / 2, y0 + 0.08, 0.008, ch - 0.16, tokens.border)
+            _render_tracked(blocks[0], x0, y0, left_w, ch, img_valign="top")
+            _add_rule(slide, x0 + left_w + gap / 2, y0 + 0.04, 0.008, ch - 0.12, tokens.border)
             right_blocks = blocks[1:]
             r_total = sum(self._estimate_block_height(b, right_w, assets_dir, tokens) for b in right_blocks) + 0.22 * (len(right_blocks) - 1)
-            r_off = max(0.0, (ch - min(ch, r_total)) * 0.28)
+            r_off = 0.04 if univ_mode else max(0.0, (ch - min(ch, r_total)) * 0.28)
             slot_h = (ch - r_off - 0.22 * (len(right_blocks) - 1)) / max(1, len(right_blocks))
             for i, blk in enumerate(right_blocks):
                 _render_tracked(blk, right_x, y0 + r_off + i * (slot_h + 0.22), right_w, slot_h)
@@ -2087,42 +2218,45 @@ class PptxNativeCompiler:
                 top_h = 1.56 if top_blk.caption else 1.32
             else:
                 top_h = min(ch * 0.34, max(0.82, self._estimate_block_height(top_blk, cw, assets_dir, tokens) + 0.08))
-            _render_tracked(top_blk, x0, y0, cw, top_h)
+            _render_tracked(top_blk, x0, y0, cw, top_h, img_valign="top")
             sep_y = y0 + top_h + 0.08
             _add_rule(slide, x0, sep_y, cw, 0.008, tokens.border)
-            bot_y = sep_y + 0.10
+            bot_y = sep_y + 0.12
             bot_h = max(1.2, (y0 + ch) - bot_y)
             if len(bot_blocks) == 1:
-                _render_tracked(bot_blocks[0], x0, bot_y, cw, bot_h, horizontal_points=single_bot_table)
+                _render_tracked(bot_blocks[0], x0, bot_y, cw, bot_h, horizontal_points=single_bot_table, img_valign="top")
             else:
                 if both_tables:
                     c0 = max(2, len(bot_blocks[0].headers))
                     c1 = max(2, len(bot_blocks[1].headers))
                     left_ratio = max(0.34, min(0.62, c0 / float(c0 + c1)))
-                elif bot_blocks[0].type in {"visual_ref", "diagram_spec", "chart_spec", "table"}:
+                elif bot_blocks[0].type in {"visual_ref", "diagram_spec", "chart_spec"}:
+                    left_ratio = 0.60 if univ_mode else 0.56
+                elif bot_blocks[0].type == "table":
                     left_ratio = 0.56
                 else:
                     left_ratio = 0.50
                 gap = 0.30 if both_tables else 0.34
                 lw = (cw - gap) * left_ratio
                 rw = cw - gap - lw
-                _render_tracked(bot_blocks[0], x0, bot_y, lw, bot_h, horizontal_points=(bot_blocks[0].type == "table"))
-                _render_tracked(bot_blocks[1], x0 + lw + gap, bot_y, rw, bot_h, horizontal_points=(bot_blocks[1].type == "table"))
+                _render_tracked(bot_blocks[0], x0, bot_y, lw, bot_h, horizontal_points=(bot_blocks[0].type == "table"), img_valign="top")
+                _render_tracked(bot_blocks[1], x0 + lw + gap, bot_y, rw, bot_h, horizontal_points=(bot_blocks[1].type == "table"), img_valign="top")
         elif intent == "theorem_left_visual_right":
             # Left theorem/proof column (52%) + Right top diagram + bottom boundary/mechanism note (46%) — Slides 9, 14
             left_w = cw * 0.52
             gap = 0.34
             rx = x0 + left_w + gap
             rw = cw - left_w - gap
-            _render_tracked(blocks[0], x0, y0 + 0.06, left_w, ch - 0.12)
+            _render_tracked(blocks[0], x0, y0 + (0.0 if univ_mode else 0.06), left_w, ch - 0.12)
             right_blocks = blocks[1:]
             if len(right_blocks) == 1:
-                _render_tracked(right_blocks[0], rx, y0, rw, ch)
+                _render_tracked(right_blocks[0], rx, y0, rw, ch, img_valign="top")
             else:
-                top_rh = ch * 0.55
-                _render_tracked(right_blocks[0], rx, y0, rw, top_rh)
-                _add_rule(slide, rx, y0 + top_rh + 0.08, rw, 0.008, tokens.border)
-                _render_tracked(right_blocks[1], rx, y0 + top_rh + 0.18, rw, ch - top_rh - 0.18)
+                ar_r = _static_visual_aspect(right_blocks[0])
+                top_rh = min(ch * 0.55, rw / ar_r) if (univ_mode and ar_r) else ch * 0.55
+                _render_tracked(right_blocks[0], rx, y0, rw, top_rh, img_valign="top")
+                _add_rule(slide, rx, y0 + top_rh + 0.12, rw, 0.008, tokens.border)
+                _render_tracked(right_blocks[1], rx, y0 + top_rh + 0.26, rw, ch - top_rh - 0.26)
         elif intent == "dual_visuals_plus_note":
             # Dual side-by-side HD figures + optional concise bottom takeaway bar — Slide 15, B3 Slide 42
             has_note = len(blocks) >= 3
@@ -2130,8 +2264,18 @@ class PptxNativeCompiler:
             gap = 0.28
             lw = (cw - gap) * 0.52
             rw = cw - gap - lw
-            _render_tracked(blocks[0], x0, y0, lw, top_h)
-            _render_tracked(blocks[1], x0 + lw + gap, y0, rw, top_h)
+            if univ_mode and has_note:
+                # Shrink the figure row to the taller figure's natural height so the note sits right under the figures.
+                ar0, ar1 = _static_visual_aspect(blocks[0]), _static_visual_aspect(blocks[1])
+                if ar0 and ar1:
+                    # Split width so both figures get the same height, then cap by the available row height.
+                    lw = (cw - gap) * ar0 / (ar0 + ar1)
+                    rw = cw - gap - lw
+                    nat_h = lw / ar0
+                    note_need = self._estimate_block_height(blocks[2], cw, assets_dir, tokens) + 0.30
+                    top_h = min(nat_h, max(ch * 0.55, ch - note_need))
+            _render_tracked(blocks[0], x0, y0, lw, top_h, img_valign="top")
+            _render_tracked(blocks[1], x0 + lw + gap, y0, rw, top_h, img_valign="top")
             if has_note:
                 sep_y = y0 + top_h + 0.08
                 _add_rule(slide, x0, sep_y, cw, 0.008, tokens.border)
@@ -2141,10 +2285,20 @@ class PptxNativeCompiler:
             gap_x, gap_y = 0.32, 0.26
             card_w = (cw - gap_x) / 2.0
             card_h = (ch - gap_y) / 2.0
+            card_title_pt, card_body_pt = (15.0, 14.0) if univ_mode else (13.5, 12.6)
+            grid_off = 0.0
+            if univ_mode:
+                # Cards hug their text (same height across the grid) and the grid is placed a little above centre.
+                need = 0.0
+                for blk in blocks[:4]:
+                    n_lines = _estimate_wrapped_lines(blk.body, card_w - 0.32, card_body_pt * 1.03)
+                    need = max(need, (0.62 if (blk.title or blk.env_label) else 0.18) + n_lines * card_body_pt * 1.24 * 1.2 / 72.0 + 0.26)
+                card_h = min(card_h, max(1.30, need))
+                grid_off = max(0.0, (ch - (2 * card_h + gap_y)) * 0.32)
             for idx, blk in enumerate(blocks[:4]):
                 row_i, col_i = divmod(idx, 2)
                 cx = x0 + col_i * (card_w + gap_x)
-                cy = y0 + row_i * (card_h + gap_y)
+                cy = y0 + grid_off + row_i * (card_h + gap_y)
                 _add_soft_band(slide, cx, cy, card_w, card_h, tokens.surface)
                 _add_rule(slide, cx, cy, card_w, 0.008, tokens.border)
                 _add_rule(slide, cx, cy + card_h, card_w, 0.008, tokens.border)
@@ -2154,14 +2308,14 @@ class PptxNativeCompiler:
                 if title_t:
                     _add_rich_textbox(
                         slide, cx + 0.20, cy + 0.14, card_w - 0.32, 0.42, title_t, omml_map,
-                        size_pt=13.5, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font,
+                        size_pt=card_title_pt, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font,
                         bold=True, line_spacing=1.18,
                     )
                 if body_t:
                     _add_rich_textbox(
                         slide, cx + 0.20, cy + (0.62 if title_t else 0.18), card_w - 0.32, card_h - (0.74 if title_t else 0.30), body_t, omml_map,
-                        size_pt=12.6, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
-                        line_spacing=1.28,
+                        size_pt=card_body_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font,
+                        line_spacing=1.24,
                     )
         elif intent == "table_top_summary_bottom":
             # Top 3-line academic table + concise bottom takeaway strip
@@ -2175,7 +2329,9 @@ class PptxNativeCompiler:
         elif intent == "timeline_plus_5grid":
             # Top 4-stage progressive timeline + bottom 5-card panorama (3 top + 2 bottom)
             stages = blocks[0].items[:4]
-            top_h = 1.06
+            top_h = 1.12
+            st_t_pt, st_d_pt = (13.0, 12.0) if univ_mode else (11.0, 9.8)
+            br_lead_pt, br_sub_pt, br_det_pt = (13.5, 11.0, 12.5) if univ_mode else (11.4, 9.6, 10.4)
             n_st = max(1, len(stages))
             arr_w = 0.28
             st_w = (cw - arr_w * (n_st - 1)) / n_st
@@ -2194,15 +2350,15 @@ class PptxNativeCompiler:
                 else:
                     t_s, d_s = str(st), ""
                 _add_rich_textbox(
-                    slide, sx + 0.12, y0 + 0.10, st_w - 0.24, 0.34, t_s, omml_map,
-                    size_pt=11.0, color="FFFFFF" if is_last else tokens.primary,
+                    slide, sx + 0.12, y0 + 0.09, st_w - 0.24, 0.34, t_s, omml_map,
+                    size_pt=st_t_pt, color="FFFFFF" if is_last else tokens.primary,
                     ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
                 )
                 if d_s:
                     _add_rich_textbox(
-                        slide, sx + 0.12, y0 + 0.44, st_w - 0.24, top_h - 0.50, d_s, omml_map,
-                        size_pt=9.8, color="DBEAFE" if is_last else tokens.muted,
-                        ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.18,
+                        slide, sx + 0.12, y0 + 0.45, st_w - 0.24, top_h - 0.50, d_s, omml_map,
+                        size_pt=st_d_pt, color="FFFFFF" if is_last else tokens.fg,
+                        ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.12,
                     )
                 if idx < n_st - 1:
                     _add_rich_textbox(
@@ -2230,22 +2386,26 @@ class PptxNativeCompiler:
                 else:
                     lead, sub, det = str(item), "", ""
                 cy = by + 0.10
+                inner_bw = bw - 0.26
                 if lead:
+                    lead_h = max(1, _estimate_wrapped_lines(lead, inner_bw, br_lead_pt * 1.05)) * br_lead_pt * 1.2 / 72.0 + 0.04
                     _add_rich_textbox(
-                        slide, bx + 0.16, cy, bw - 0.26, 0.32, lead, omml_map,
-                        size_pt=11.4, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                        slide, bx + 0.16, cy, inner_bw, lead_h, lead, omml_map,
+                        size_pt=br_lead_pt, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                        line_spacing=1.08,
                     )
-                    cy += 0.31
+                    cy += lead_h + 0.03
                 if sub:
+                    sub_h = max(1, _estimate_wrapped_lines(sub, inner_bw, br_sub_pt * 1.02)) * br_sub_pt * 1.12 * 1.2 / 72.0 + 0.04
                     _add_rich_textbox(
-                        slide, bx + 0.16, cy, bw - 0.26, 0.34, sub, omml_map,
-                        size_pt=9.6, color=tokens.subtle, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.12,
+                        slide, bx + 0.16, cy, inner_bw, sub_h, sub, omml_map,
+                        size_pt=br_sub_pt, color=tokens.muted, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.12,
                     )
-                    cy += 0.36
+                    cy += sub_h + 0.06
                 if det:
                     _add_rich_textbox(
-                        slide, bx + 0.16, cy, bw - 0.26, max(0.45, (by + bh) - cy - 0.06), det, omml_map,
-                        size_pt=10.4, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.20,
+                        slide, bx + 0.16, cy, inner_bw, max(0.45, (by + bh) - cy - 0.06), det, omml_map,
+                        size_pt=br_det_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.16,
                     )
 
             r1_items = branches[:3]
@@ -2283,22 +2443,41 @@ class PptxNativeCompiler:
                     qd = str(it.get("detail") or it.get("text") or "")
                 else:
                     qt, qd = "", str(it)
+                q_title_pt, q_body_pt = (14.0, 13.0) if univ_mode else (11.0, 10.4)
                 if qt:
                     _add_rich_textbox(
-                        slide, cx + 0.16, cy + 0.08, card_w - 0.26, 0.28, qt, omml_map,
-                        size_pt=11.0, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
+                        slide, cx + 0.16, cy + 0.08, card_w - 0.26, 0.30, qt, omml_map,
+                        size_pt=q_title_pt, color=tokens.primary, ea_font=tokens.heading_font, latin_font=tokens.latin_heading_font, bold=True,
                     )
                 if qd:
                     _add_rich_textbox(
-                        slide, cx + 0.16, cy + 0.36, card_w - 0.26, max(0.45, card_h - 0.42), qd, omml_map,
-                        size_pt=10.4, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.20,
+                        slide, cx + 0.16, cy + 0.42, card_w - 0.26, max(0.45, card_h - 0.48), qd, omml_map,
+                        size_pt=q_body_pt, color=tokens.fg, ea_font=tokens.body_font, latin_font=tokens.latin_body_font, line_spacing=1.16,
                     )
         elif intent == "visual_top_columns_bottom":
             # Adapt split ratio when bottom block is a multi-row table so table NEVER clips into the footer!
             has_bottom_table = blocks[1].type == "table"
-            top_ratio = 0.50 if has_bottom_table else 0.66
-            top_h = ch * top_ratio
-            _render_tracked(blocks[0], x0, y0, cw, top_h)
+            if not has_bottom_table and blocks[1].type == "key_points" and univ_mode:
+                # Size the bottom strip from its text (columns of points at >= 13 pt), give the figure everything else.
+                items_b = blocks[1].items[:4]
+                n_cols_b = max(1, min(4, len(items_b)))
+                gap_b = 0.30 if n_cols_b >= 4 else 0.42
+                col_w_b = (cw - gap_b * (n_cols_b - 1)) / n_cols_b
+                lead_pt_b = 14.0 if n_cols_b >= 4 else 14.5
+                det_pt_b = 13.0 if n_cols_b >= 4 else 14.0
+                need = 0.0
+                for it in items_b:
+                    lead_t = str(it.get("claim", "")) if isinstance(it, dict) else ""
+                    det_t = str(it.get("detail", "")) if isinstance(it, dict) else str(it)
+                    lh = max(1, _estimate_wrapped_lines(lead_t, col_w_b, lead_pt_b * 1.05)) * lead_pt_b * 1.22 / 72.0 + 0.10
+                    dh = _estimate_wrapped_lines(det_t, col_w_b, det_pt_b * 1.03) * det_pt_b * 1.22 * 1.2 / 72.0
+                    need = max(need, lh + dh)
+                bot_need = need + 0.10
+                ar_top = _static_visual_aspect(blocks[0]) or 2.4
+                top_h = min(cw / ar_top, max(ch * 0.50, ch - bot_need - 0.30))
+            else:
+                top_h = ch * (0.50 if has_bottom_table else 0.66)
+            _render_tracked(blocks[0], x0, y0, cw, top_h, img_valign="top")
             sep_y = y0 + top_h + (0.08 if has_bottom_table else 0.12)
             _add_rule(slide, x0, sep_y, cw, 0.010, tokens.border)
             bot_y = sep_y + (0.10 if has_bottom_table else 0.16)
@@ -2327,12 +2506,17 @@ class PptxNativeCompiler:
             col_w = (cw - gap) / 2.0
             _add_rule(slide, x0 + col_w + gap / 2, y0 + 0.10, 0.010, ch - 0.20, tokens.border)
             l_est = min(ch, self._estimate_block_height(blocks[0], col_w, assets_dir, tokens))
-            l_off = max(0.0, (ch - l_est) * 0.42)
-            _render_tracked(blocks[0], x0, y0 + l_off, col_w, ch - l_off)
-
             right_blocks = blocks[1:]
             r_est = sum(self._estimate_block_height(b, col_w, assets_dir, tokens) for b in right_blocks) + 0.22 * (len(right_blocks) - 1)
-            r_off = max(0.0, (ch - min(ch, r_est)) * 0.42)
+            if univ_mode:
+                # One shared top edge for both columns (independent centring left the two tops at different heights).
+                shared = max(0.0, min(0.6, (ch - max(l_est, min(ch, r_est))) * 0.30))
+                l_off = r_off = shared
+            else:
+                l_off = max(0.0, (ch - l_est) * 0.42)
+                r_off = max(0.0, (ch - min(ch, r_est)) * 0.42)
+            _render_tracked(blocks[0], x0, y0 + l_off, col_w, ch - l_off)
+
             slot_h = (ch - r_off - 0.22 * (len(right_blocks) - 1)) / max(1, len(right_blocks))
             for i, blk in enumerate(right_blocks):
                 _render_tracked(blk, x0 + col_w + gap, y0 + r_off + i * (slot_h + 0.22), col_w, slot_h)

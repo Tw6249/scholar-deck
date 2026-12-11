@@ -246,6 +246,9 @@ class ContentBlock(BaseModel):
     # visual_ref (static image, animated GIF, or embedded MP4/MOV video)
     asset_path: str = ""
     caption: str = ""
+    # Caption shown on the slides themselves. None: same as caption. "": no caption on the slide.
+    # The presenter guide always prints the full caption.
+    slide_caption: str | None = None
     media_type: Literal["auto", "image", "gif", "video"] = "auto"
     poster_frame_path: str = ""
     autoplay: bool = True

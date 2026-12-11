@@ -411,7 +411,10 @@ def _typ_rich(text: str) -> str:
     for kind, val in parse_rich_math_segments(text):
         if kind == "math":
             tm = latex_to_typst_math(val)
-            parts.append(f"${tm}$")
+            # Short formulas are kept on one line (a box cannot break); long ones may still break at relations.
+            glyphs = len(re.sub(r"\\[A-Za-z]+|[{}_^\s]", "", val))
+            # The trailing ";" ends the embedded expression, so a following "(" or "." is not read as a call or field.
+            parts.append(f"#box[${tm}$];" if glyphs <= 28 else f"${tm}$")
         elif val:
             parts.append(_typ_escape(val))
     return "".join(parts)
@@ -617,9 +620,9 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
             columns: (1fr,) * sections.len(),
             column-gutter: 12pt,
             ..sections.enumerate().map(((i, s)) => [
-              #text(font: sd-mono-font, size: 8pt, weight: "bold", fill: sd-primary)[PART #if i < 9 [0]#(i + 1)]
+              #text(font: sd-mono-font, size: 9pt, weight: "bold", fill: sd-primary)[PART #if i < 9 [0]#(i + 1)]
               #v(3pt)
-              #text(size: 10pt, weight: "bold", fill: sd-fg)[#s]
+              #text(size: 11.4pt, weight: "bold", fill: sd-fg)[#s]
             ])
           )
         ]
@@ -690,7 +693,7 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
           columns: (auto, 1fr),
           align: (left + horizon, right + horizon),
           column-gutter: 14pt,
-          text(size: 9.8pt, weight: "bold", fill: white)[#left-badge],
+          text(size: 10.5pt, weight: "bold", fill: white)[#left-badge],
           if nav-items.len() > 0 [
             #grid(
               columns: (1fr,) * nav-items.len(),
@@ -698,7 +701,7 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
               ..nav-items.enumerate().map(((i, s)) => {{
                 let cur = i == active-idx
                 align(center)[
-                  #text(size: 7.8pt, weight: if cur {{ "bold" }} else {{ "regular" }}, fill: if cur {{ white }} else {{ rgb("#A9C4E2") }})[#if i < 9 [0]#(i + 1) #s]
+                  #text(size: 9.2pt, weight: if cur {{ "bold" }} else {{ "regular" }}, fill: if cur {{ white }} else {{ rgb("#BFD3EA") }})[#if i < 9 [0]#(i + 1) #s]
                   #if cur [#v(1.5pt) #line(length: 78%, stroke: 1.8pt + white)]
                 ]
               }})
@@ -706,24 +709,33 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
           ],
         )
       ],
-      block(width: 100%, height: 100%, inset: (left: 36pt, right: 36pt, top: 12pt, bottom: 12pt))[
+      block(width: 100%, height: 100%, inset: (left: 36pt, right: 36pt, top: 12pt, bottom: 11pt))[
         #grid(
           columns: (1fr,),
           rows: (auto, 1fr, auto),
-          row-gutter: 10pt,
+          row-gutter: 11pt,
           block(width: 100%)[
             #text(font: sd-head-font, size: 17.5pt, weight: "bold", fill: sd-fg)[#title]
-            #v(5pt)
-            #stack(dir: ltr, rect(width: 56pt, height: 1.8pt, fill: sd-primary, stroke: none), line(length: 100%, stroke: 0.6pt + sd-border))
+            #v(6pt)
+            // Accent stub laid over a full-measure hairline: the rule stays inside the text block (the old ltr stack ran 56pt past the margin).
+            #block(width: 100%, height: 1.8pt)[
+              #place(horizon + left)[#line(length: 100%, stroke: 0.6pt + sd-border)]
+              #place(horizon + left)[#rect(width: 56pt, height: 1.8pt, fill: sd-primary, stroke: none)]
+            ]
           ],
-          align(horizon)[#block(width: 100%)[#body]],
+          // Body starts at a fixed distance under the title on every slide (was vertically centred, so it jumped between slides).
+          // Default block spacing (1.2em) would be added on top of every explicit #v() gap in the layouts below.
+          align(top)[#block(width: 100%)[
+            #set block(spacing: 0.7em)
+            #body
+          ]],
           block(width: 100%)[
             #line(length: 100%, stroke: 0.45pt + sd-border)
             #v(4pt)
             #grid(
               columns: (1fr, auto),
-              text(size: 8.4pt, fill: sd-subtle)[#footnote],
-              text(size: 8.6pt, weight: "bold", fill: sd-muted)[#page-str],
+              text(size: 9.2pt, fill: sd-muted)[#footnote],
+              text(size: 9.6pt, weight: "bold", fill: sd-muted)[#page-str],
             )
           ],
         )
@@ -735,11 +747,38 @@ def _bundled_touying_lib(tokens: ThemeTokens, aspect_ratio: str, chrome_style: s
 #let editorial-pull(title: [], body-content: [], tone-color: sd-primary) = {{
   box(width: 100%, inset: (left: 12pt, y: 2pt), stroke: (left: 2.2pt + tone-color))[
     #if title != [] [
-      #text(font: sd-head-font, size: 10.5pt, weight: "bold", fill: tone-color)[#title]
-      #v(4pt)
+      #text(font: sd-head-font, size: 12.3pt, weight: "bold", fill: tone-color)[#title]
+      #v(5pt)
     ]
-    #text(size: 11.8pt, fill: sd-muted)[#body-content]
+    #text(size: 12.3pt, fill: sd-fg)[#body-content]
   ]
+}}
+
+// Hanging-indent bullet: continuation lines align with the text, not with the marker.
+#let sd-bullet(marker-fill: sd-primary, body) = {{
+  grid(columns: (auto, 1fr), column-gutter: 0.45em, text(fill: marker-fill, weight: "bold")[▪], body)
+}}
+
+// Picture fitted to the region it is laid out in: as wide as allowed, never taller than the region (times frac).
+#let sd-fit-image(path, ar, frac: 1.0, align-to: center + top) = {{
+  layout(sz => align(align-to, image(path, width: calc.min(sz.width, sz.height * frac * ar))))
+}}
+
+// Wide figure across the top, its accompanying block underneath; the figure gets the height the bottom block leaves.
+#let sd-figure-over(path, ar, bottom, gap: 9pt, max-frac: 0.80) = {{
+  layout(sz => {{
+    let bot-h = measure(block(width: sz.width, bottom)).height
+    let top-h = calc.max(sz.height * 0.42, calc.min(sz.width / ar, sz.height * max-frac, sz.height - bot-h - 2 * gap - 4pt))
+    // A stack adds no paragraph/block spacing between its children, so the heights above add up exactly.
+    stack(
+      dir: ttb,
+      align(center, image(path, height: top-h)),
+      v(gap),
+      line(length: 100%, stroke: 0.6pt + sd-border),
+      v(gap),
+      bottom,
+    )
+  }})
 }}
 
 #let metric-item(value: [], label: [], delta: [], highlight: false) = {{
@@ -821,35 +860,36 @@ class TypstTouyingCompiler:
         narrow: bool = False,
         compact_stack: bool = False,
         img_max_h: str | None = None,
+        fit_region: bool = False,
     ) -> str:
         if block.type == "key_points":
             items = block.items[:6]
             if horizontal_points and len(items) >= 2:
                 cols = min(4, len(items))
-                lead_sz = "11.2pt" if cols >= 4 else "12pt"
-                det_sz = "10.4pt" if cols >= 4 else "11.2pt"
+                lead_sz = "12.3pt" if cols >= 4 else "12.7pt"
+                det_sz = "11.4pt" if cols >= 4 else "12.3pt"
                 cells = []
                 for idx, it in enumerate(items[:cols]):
                     left_rule = "stroke: (left: 0.6pt + sd-border), inset: (left: 10pt)" if idx > 0 else "inset: 0pt"
                     if isinstance(it, dict):
                         lead = _typ_rich(str(it.get("claim") or it.get("title") or ""))
                         detail = _typ_rich(str(it.get("detail") or it.get("text") or ""))
-                        cells.append(f'block(width: 100%, {left_rule})[#text(font: sd-head-font, size: {lead_sz}, weight: "bold", fill: sd-primary)[{lead}] #v(3pt) #text(size: {det_sz}, fill: sd-muted)[{detail}]]')
+                        cells.append(f'block(width: 100%, {left_rule})[#text(font: sd-head-font, size: {lead_sz}, weight: "bold", fill: sd-primary)[{lead}] #v(4pt) #text(size: {det_sz}, fill: sd-fg)[{detail}]]')
                     else:
                         cells.append(f'block(width: 100%, {left_rule})[#text(size: {det_sz})[{_typ_rich(str(it))}]]')
                 return f"#grid(columns: ({', '.join(['1fr']*cols)}), column-gutter: 12pt, " + ", ".join(cells) + ")"
 
             parts: list[str] = []
             if block.title:
-                parts.append(f'#text(font: sd-head-font, size: 11.8pt, weight: "bold", fill: sd-primary)[{_typ_rich(block.title)}]\n#v(8pt)')
+                parts.append(f'#text(font: sd-head-font, size: 12.3pt, weight: "bold", fill: sd-primary)[{_typ_rich(block.title)}]\n#v(8pt)')
             for it in items:
                 if isinstance(it, dict):
                     lead = _typ_rich(str(it.get("claim") or it.get("title") or ""))
                     detail = _typ_rich(str(it.get("detail") or it.get("text") or ""))
                     sep = "：" if (lead and detail) else ""
-                    parts.append(f'#block(below: 10pt)[#text(fill: sd-primary, weight: "bold")[▪ ] #strong[{lead}{sep}] #text(fill: sd-muted)[{detail}]]')
+                    parts.append(f'#block(below: 11pt)[#sd-bullet[#strong[{lead}{sep}]#text(fill: sd-muted)[{detail}]]]')
                 else:
-                    parts.append(f'#block(below: 10pt)[#text(fill: sd-primary, weight: "bold")[▪ ] {_typ_rich(str(it))}]')
+                    parts.append(f'#block(below: 11pt)[#sd-bullet[{_typ_rich(str(it))}]]')
             return "\n".join(parts)
 
         if block.type == "metric_callouts":
@@ -893,18 +933,32 @@ class TypstTouyingCompiler:
             else:
                 col_spec = ", ".join(["auto"] + ["1fr"] * (n_cols - 1)) if n_cols > 1 else "1fr"
             dense_tbl = compact_stack or horizontal_points or len(rows) >= 8
-            inset_s = "(x: 5pt, y: 2.8pt)" if dense_tbl else "(x: 8pt, y: 6.5pt)"
-            hdr_sz = "8.8pt" if (len(rows) >= 8 and narrow) else ("9.2pt" if dense_tbl else "10.5pt")
-            cell_sz = "8.4pt" if (len(rows) >= 8 and narrow) else ("8.9pt" if dense_tbl else "10.1pt")
+            roomy_tbl = not dense_tbl and not narrow and len(rows) <= 6
+            # Short tables stacked with other content: still compact rows, but at a readable size.
+            medium_tbl = dense_tbl and len(rows) <= 6
+            if medium_tbl:
+                inset_s, hdr_sz, cell_sz = "(x: 6pt, y: 4.6pt)", "11.6pt", "11.2pt"
+            else:
+                inset_s = "(x: 5pt, y: 3.4pt)" if dense_tbl else ("(x: 9pt, y: 8pt)" if roomy_tbl else "(x: 8pt, y: 6.5pt)")
+                hdr_sz = "10.5pt" if (len(rows) >= 8 and narrow) else ("11pt" if dense_tbl else ("12.7pt" if roomy_tbl else "11.8pt"))
+                cell_sz = "10.1pt" if (len(rows) >= 8 and narrow) else ("10.5pt" if dense_tbl else ("12.3pt" if roomy_tbl else "11.4pt"))
+            # Prose columns (mostly CJK sentences) flush-left; numeric / short-code columns centred.
+            left_cols: list[int] = [0]
+            for c_i in range(1, n_cols):
+                vals = [str(r[c_i]) for r in rows if c_i < len(r) and str(r[c_i]).strip()]
+                cjk_heavy = sum(1 for v in vals if sum(1 for ch in v if ord(ch) > 0x2E80) >= 6)
+                if vals and cjk_heavy / len(vals) >= 0.5:
+                    left_cols.append(c_i)
+            left_arr = "(" + ", ".join(str(c) for c in left_cols) + ("," if len(left_cols) == 1 else "") + ")"
             lines = []
             if block.title:
-                t_sz = "10.4pt" if (compact_stack or horizontal_points) else "11.8pt"
-                lines.append(f'#text(font: sd-head-font, size: {t_sz}, weight: "bold", fill: sd-primary)[{_typ_rich(block.title)}]\n#v(3pt)')
+                t_sz = "11.8pt" if (compact_stack or horizontal_points) else "12.3pt"
+                lines.append(f'#text(font: sd-head-font, size: {t_sz}, weight: "bold", fill: sd-primary)[{_typ_rich(block.title)}]\n#v(4pt)')
             lines.append("#table(")
             lines.append(f"  columns: ({col_spec}),")
             lines.append(f"  inset: {inset_s},")
             lines.append("  stroke: (x: none, y: 0.45pt + sd-border),")
-            lines.append("  align: (col, _) => if col == 0 { left } else { center },")
+            lines.append(f"  align: (col, _) => if col in {left_arr} {{ left + horizon }} else {{ center + horizon }},")
             if headers:
                 lines.append("  table.hline(stroke: 1.4pt + sd-fg),")
                 hdr_cells = ", ".join(f'table.cell[#strong[#text(size: {hdr_sz})[{_typ_rich(h)}]]]' for h in headers)
@@ -929,17 +983,27 @@ class TypstTouyingCompiler:
             is_sec = block.env_kind in {"Assumption", "Remark"}
             scol = "sd-accent" if is_sec else "sd-primary"
             hdr = _typ_rich(block.env_label or block.title or block.env_kind)
-            hdr_sz = "10.6pt" if narrow else "11.2pt"
-            txt_sz = "10.3pt" if narrow else "11.2pt"
-            prf_sz = "9.6pt" if narrow else "10.2pt"
-            pad_xy = "(x: 11pt, y: 8.5pt)" if narrow else "(x: 13pt, y: 11pt)"
+            hdr_sz = "12.3pt"
+            txt_sz = "12.3pt"
+            prf_sz = "11.4pt"
+            pad_xy = "(x: 11pt, y: 9pt)" if narrow else "(x: 13pt, y: 11pt)"
             inner: list[str] = [f'#text(font: sd-head-font, size: {hdr_sz}, weight: "bold", fill: {scol})[{hdr}]']
             if block.body:
-                paras_typ = "\n#v(4pt)\n".join(
-                    f'#text(size: {txt_sz}, fill: sd-fg)[{_typ_rich(ln.strip())}]'
-                    for ln in block.body.strip().split("\n")
-                    if ln.strip()
-                )
+                raw_lns = [ln.rstrip() for ln in block.body.strip("\n").split("\n") if ln.strip()]
+                para_codes: list[str] = []
+                in_bullet = False
+                for raw in raw_lns:
+                    ln = raw.strip()
+                    if ln.startswith("•"):
+                        in_bullet = True
+                        para_codes.append(f'#text(size: {txt_sz}, fill: sd-fg)[#sd-bullet(marker-fill: {scol})[{_typ_rich(ln.lstrip("•").strip())}]]')
+                    elif in_bullet and raw[:1] in {" ", "\t", "\u3000"}:
+                        # Indented line under a bullet: same text edge as the bullet's text, tight to it.
+                        para_codes.append(f'#v(-2pt)\n#pad(left: 1.05em)[#text(size: {txt_sz}, fill: sd-fg)[{_typ_rich(ln)}]]')
+                    else:
+                        in_bullet = False
+                        para_codes.append(f'#text(size: {txt_sz}, fill: sd-fg)[{_typ_rich(ln)}]')
+                paras_typ = "\n#v(4pt)\n".join(para_codes)
                 inner.append(f'#v(5pt)\n{paras_typ}')
             if block.latex:
                 tm = latex_to_typst_math(block.latex)
@@ -1032,22 +1096,25 @@ class TypstTouyingCompiler:
                     poster = assets_dir / poster
                 vid_label = f"▶  视频演示：{img_path.name}"
                 raw_cap = (block.caption or "").replace("（单击可暂停）", "").strip()
-                cap_txt = f"{raw_cap}（PPTX 内嵌动态演示）" if raw_cap else f"{vid_label}（请在 PPTX 中播放）"
+                # The PDF shows the poster frame; it does not need to advertise the PPTX.
+                cap_txt = raw_cap if raw_cap else f"{vid_label}（请在 PPTX 中播放）"
                 if poster and poster.is_file():
                     rel = self._rel_asset(poster, out_dir)
+                    cap_code = f'\n#v(3pt)\n#align(center)[#text(size: 9.6pt, fill: sd-muted)[{_typ_rich(raw_cap)}]]' if raw_cap else ""
+                    if fit_region:
+                        return f'#sd-fit-image("{_typ_str(rel)}", {_img_aspect(poster):.4f}, frac: {0.92 if raw_cap else 1.0}){cap_code}'
                     max_h = "38%" if compact_stack else ("58%" if horizontal_points else "84%")
                     aln = "center" if (compact_stack or horizontal_points) else "center + horizon"
-                    return (
-                        f'#align({aln})[#image("{_typ_str(rel)}", width: 100%, height: {max_h}, fit: "contain")]'
-                        f'\n#v(2pt)\n#align(center)[#text(size: 8.4pt, fill: sd-subtle)[{_typ_rich(cap_txt)}]]'
-                    )
+                    return f'#align({aln})[#image("{_typ_str(rel)}", width: 100%, height: {max_h}, fit: "contain")]{cap_code}'
                 return (
                     f'#block(width: 100%, inset: 18pt, fill: sd-surface, stroke: (left: 2.5pt + sd-accent, rest: 0.5pt + sd-border))['
                     f'#align(center)[#text(font: sd-head-font, size: 13pt, weight: "bold", fill: sd-primary)[{_typ_escape(vid_label)}]'
                     f'#v(6pt)#text(size: 10pt, fill: sd-muted)[{_typ_rich(cap_txt)}]]]'
                 )
             rel = self._rel_asset(img_path, out_dir)
-            cap = f'\n#v(2pt)\n#align(center)[#text(size: 8.4pt, fill: sd-subtle)[{_typ_rich(block.caption)}]]' if block.caption else ""
+            cap = f'\n#v(3pt)\n#align(center)[#text(size: 9.6pt, fill: sd-muted)[{_typ_rich(block.caption)}]]' if block.caption else ""
+            if fit_region:
+                return f'#sd-fit-image("{_typ_str(rel)}", {_img_aspect(img_path):.4f}, frac: {0.92 if block.caption else 1.0}){cap}'
             max_h = img_max_h or ("38%" if compact_stack else ("58%" if horizontal_points else "84%"))
             aln = "center" if (compact_stack or horizontal_points or img_max_h) else "center + horizon"
             return f'#align({aln})[#image("{_typ_str(rel)}", width: 100%, height: {max_h}, fit: "contain")]{cap}'
@@ -1164,31 +1231,65 @@ class TypstTouyingCompiler:
             if p and p.is_file() and _img_aspect(p) >= 1.95:
                 intent = "visual_top_columns_bottom"
 
+        def _static_img(blk: ContentBlock) -> tuple[str, float] | None:
+            """(relative path, aspect) for a still picture block; None for videos / missing assets / non-visuals."""
+            if blk.type not in {"visual_ref", "diagram_spec", "chart_spec"} or blk.media_type == "video":
+                return None
+            p = self._resolve_asset(blk, tokens, assets_dir)
+            if not p or not p.is_file() or p.suffix.lower() in {".mp4", ".mov", ".webm", ".avi", ".mkv"}:
+                return None
+            return self._rel_asset(p, out_dir), _img_aspect(p)
+
+        # Same rule as the PPTX engine: a wide figure (aspect >= 2) goes on top at full width, points in columns below.
+        if (
+            univ_mode
+            and intent == "figure_left_bullets_right"
+            and len(unit.blocks) == 2
+            and unit.blocks[1].type == "key_points"
+            and 2 <= len(unit.blocks[1].items) <= 4
+            and (_static_img(unit.blocks[0]) or ("", 0.0))[1] >= 2.0
+        ):
+            intent = "visual_top_columns_bottom"
+
+        col_align = "top" if univ_mode else "horizon"
+
+        def _card_row(cells: list[str], cols: int, *, gutter: str = "11pt", inset: str = "(x: 10pt, y: 7pt)", spine: str = "2.8pt") -> str:
+            """Equal-height card row: fill/stroke live on the grid cells, so every card stretches to the tallest one."""
+            col_spec = ", ".join(["1fr"] * cols)
+            return (
+                f"#grid(columns: ({col_spec}), column-gutter: {gutter}, inset: {inset}, fill: sd-surface, align: top,\n"
+                f"  stroke: (left: {spine} + sd-primary, top: 0.5pt + sd-border, bottom: 0.5pt + sd-border),\n  "
+                + ",\n  ".join(cells)
+                + "\n)"
+            )
+
         if len(unit.blocks) == 0:
             body_code = ""
         elif len(unit.blocks) == 1:
-            body_code = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir)
+            body_code = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, fit_region=univ_mode)
         elif intent == "figure_left_bullets_right":
-            left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir)
+            left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, fit_region=univ_mode)
             right = "\n#v(10pt)\n".join(self._render_block_typ(b, tokens, assets_dir, out_dir, narrow=True) for b in unit.blocks[1:])
-            body_code = f"#grid(columns: (1.78fr, 1fr), column-gutter: 20pt, align: horizon,\n  [{left}],\n  block(width: 100%, stroke: (left: 0.6pt + sd-border), inset: (left: 14pt))[{right}],\n)"
+            if univ_mode and unit.blocks[1].type == "theorem":
+                cols = "(1.15fr, 1fr)"  # a theorem needs the width more than the (usually squarish) figure does
+            else:
+                cols = "(1.82fr, 1fr)" if univ_mode else "(1.78fr, 1fr)"
+            body_code = f"#grid(columns: {cols}, column-gutter: 20pt, align: {col_align},\n  [{left}],\n  block(width: 100%, stroke: (left: 0.6pt + sd-border), inset: (left: 14pt))[{right}],\n)"
         elif intent == "top_banner_split":
+            top_img = _static_img(unit.blocks[0]) if univ_mode else None
             is_top_vis = unit.blocks[0].type in {"visual_ref", "diagram_spec", "chart_spec"}
             bot_blks = unit.blocks[1:]
             both_tables = len(bot_blks) >= 2 and bot_blks[0].type == "table" and bot_blks[1].type == "table"
             single_bot_table = len(bot_blks) == 1 and bot_blks[0].type == "table"
-            top_img_h = "41%" if both_tables else ("59%" if single_bot_table else ("46%" if any(b.type == "table" for b in bot_blks) else None))
-            top = self._render_block_typ(
-                unit.blocks[0], tokens, assets_dir, out_dir,
-                horizontal_points=is_top_vis,
-                compact_stack=(is_top_vis and (both_tables or any(b.type == "table" for b in bot_blks))),
-                img_max_h=(top_img_h if is_top_vis else None),
-            )
             if len(bot_blks) == 1:
-                bot = self._render_block_typ(bot_blks[0], tokens, assets_dir, out_dir, compact_stack=single_bot_table)
+                bot = self._render_block_typ(bot_blks[0], tokens, assets_dir, out_dir, compact_stack=single_bot_table, fit_region=univ_mode)
             else:
+                b0_is_vis = bot_blks[0].type in {"visual_ref", "diagram_spec", "chart_spec"}
                 b0 = self._render_block_typ(
-                    bot_blks[0], tokens, assets_dir, out_dir, horizontal_points=(bot_blks[0].type in {"visual_ref", "table"}), compact_stack=(bot_blks[0].type == "table")
+                    bot_blks[0], tokens, assets_dir, out_dir,
+                    horizontal_points=(bot_blks[0].type in {"visual_ref", "table"}) and not (univ_mode and b0_is_vis),
+                    compact_stack=(bot_blks[0].type == "table"),
+                    fit_region=(univ_mode and b0_is_vis),
                 )
                 b1 = self._render_block_typ(
                     bot_blks[1], tokens, assets_dir, out_dir, narrow=(bot_blks[1].type != "table"), horizontal_points=(bot_blks[1].type == "table"), compact_stack=(bot_blks[1].type == "table")
@@ -1197,43 +1298,79 @@ class TypstTouyingCompiler:
                     c0 = max(2, len(bot_blks[0].headers))
                     c1 = max(2, len(bot_blks[1].headers))
                     cols_s = f"({c0}fr, {c1}fr)"
-                elif bot_blks[0].type in {"visual_ref", "diagram_spec", "chart_spec", "table"}:
+                elif b0_is_vis:
+                    cols_s = "(1.55fr, 1fr)" if univ_mode else "(1.25fr, 1fr)"
+                elif bot_blks[0].type == "table":
                     cols_s = "(1.25fr, 1fr)"
                 else:
                     cols_s = "(1fr, 1fr)"
-                bot = f"#grid(columns: {cols_s}, column-gutter: 16pt, align: top,\n  [{b0}],\n  [{b1}],\n)"
-            body_code = f"{top}\n#v(6pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(6pt)\n{bot}"
+                bot = f"#grid(columns: {cols_s}, column-gutter: 18pt, align: top,\n  [{b0}],\n  [{b1}],\n)"
+            if top_img is not None:
+                # Wide figure on top gets whatever height the bottom row leaves.
+                body_code = f'#sd-figure-over("{_typ_str(top_img[0])}", {top_img[1]:.4f}, [{bot}])'
+            else:
+                top_img_h = "41%" if both_tables else ("59%" if single_bot_table else ("46%" if any(b.type == "table" for b in bot_blks) else None))
+                top = self._render_block_typ(
+                    unit.blocks[0], tokens, assets_dir, out_dir,
+                    horizontal_points=is_top_vis,
+                    compact_stack=(is_top_vis and (both_tables or any(b.type == "table" for b in bot_blks))),
+                    img_max_h=(top_img_h if is_top_vis else None),
+                )
+                if univ_mode and len(bot_blks) >= 2:
+                    # Banner (formula / callout) on top; the figure+points row fills the rest of the body.
+                    body_code = f"{top}\n#v(8pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(8pt)\n#block(height: 1fr)[{bot}]"
+                else:
+                    body_code = f"{top}\n#v(6pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(6pt)\n{bot}"
         elif intent == "theorem_left_visual_right":
             left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, narrow=True)
             r_blks = unit.blocks[1:]
+            r_img = _static_img(r_blks[0]) if (univ_mode and r_blks) else None
             if len(r_blks) == 1:
-                right = self._render_block_typ(r_blks[0], tokens, assets_dir, out_dir, horizontal_points=True)
+                right = self._render_block_typ(r_blks[0], tokens, assets_dir, out_dir, horizontal_points=True, fit_region=univ_mode)
+            elif r_img is not None:
+                r1 = self._render_block_typ(r_blks[1], tokens, assets_dir, out_dir, narrow=True)
+                right = f'#sd-figure-over("{_typ_str(r_img[0])}", {r_img[1]:.4f}, [{r1}], max-frac: 0.62)'
             else:
                 r0 = self._render_block_typ(r_blks[0], tokens, assets_dir, out_dir, horizontal_points=True, compact_stack=True)
                 r1 = self._render_block_typ(r_blks[1], tokens, assets_dir, out_dir, narrow=True)
                 right = f"{r0}\n#v(8pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(8pt)\n{r1}"
-            body_code = f"#grid(columns: (1.12fr, 1fr), column-gutter: 18pt, align: horizon,\n  [{left}],\n  [{right}],\n)"
+            body_code = f"#grid(columns: (1.12fr, 1fr), column-gutter: 18pt, align: {col_align},\n  [{left}],\n  [{right}],\n)"
         elif intent == "dual_visuals_plus_note":
             has_note = len(unit.blocks) >= 3
-            v0 = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, horizontal_points=True)
-            v1 = self._render_block_typ(unit.blocks[1], tokens, assets_dir, out_dir, horizontal_points=True)
-            top = f"#grid(columns: (1.08fr, 1fr), column-gutter: 14pt, align: horizon,\n  [{v0}],\n  [{v1}],\n)"
+            im0 = _static_img(unit.blocks[0]) if univ_mode else None
+            im1 = _static_img(unit.blocks[1]) if univ_mode else None
+            if im0 is not None and im1 is not None:
+                # Column widths proportional to aspect ratio, so both figures come out the same height.
+                top = (
+                    f'#grid(columns: ({im0[1]:.4f}fr, {im1[1]:.4f}fr), column-gutter: 14pt, align: top,\n'
+                    f'  image("{_typ_str(im0[0])}", width: 100%),\n  image("{_typ_str(im1[0])}", width: 100%),\n)'
+                )
+            else:
+                v0 = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, horizontal_points=True)
+                v1 = self._render_block_typ(unit.blocks[1], tokens, assets_dir, out_dir, horizontal_points=True)
+                top = f"#grid(columns: (1.08fr, 1fr), column-gutter: 14pt, align: horizon,\n  [{v0}],\n  [{v1}],\n)"
             if has_note:
                 nt = self._render_block_typ(unit.blocks[2], tokens, assets_dir, out_dir)
-                body_code = f"{top}\n#v(8pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(6pt)\n{nt}"
+                body_code = f"{top}\n#v(10pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(8pt)\n{nt}"
             else:
                 body_code = top
         elif intent == "grid_2x2":
+            title_sz, body_sz = ("13.2pt", "12.3pt") if univ_mode else ("11.2pt", "10.8pt")
             cards = []
             for blk in unit.blocks[:4]:
                 t_s = _typ_rich(blk.title or blk.env_label)
                 b_s = _typ_rich(blk.body)
                 cards.append(
-                    f'block(width: 100%, inset: (x: 14pt, y: 12pt), fill: sd-surface, stroke: (left: 3pt + sd-primary, top: 0.5pt + sd-border, bottom: 0.5pt + sd-border))['
-                    f'#text(font: sd-head-font, size: 11.2pt, weight: "bold", fill: sd-primary)[{t_s}]'
-                    f'\n#v(6pt)\n#text(size: 10.8pt, fill: sd-fg)[{b_s}]]'
+                    f'[#text(font: sd-head-font, size: {title_sz}, weight: "bold", fill: sd-primary)[{t_s}]'
+                    f'\n#v(6pt)\n#text(size: {body_sz}, fill: sd-fg)[{b_s}]]'
                 )
-            body_code = "#grid(columns: (1fr, 1fr), column-gutter: 16pt, row-gutter: 14pt, align: top,\n  " + ",\n  ".join(cards) + "\n)"
+            grid_code = (
+                "#grid(columns: (1fr, 1fr), column-gutter: 16pt, row-gutter: 14pt, inset: (x: 14pt, y: 12pt), fill: sd-surface, align: top,\n"
+                "  stroke: (left: 3pt + sd-primary, top: 0.5pt + sd-border, bottom: 0.5pt + sd-border),\n  "
+                + ",\n  ".join(cards)
+                + "\n)"
+            )
+            body_code = f"#v(1fr)\n{grid_code}\n#v(2.2fr)" if univ_mode else grid_code
         elif intent == "table_top_summary_bottom":
             top = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, compact_stack=True)
             if len(unit.blocks) >= 2:
@@ -1243,6 +1380,8 @@ class TypstTouyingCompiler:
                 body_code = top
         elif intent == "timeline_plus_5grid":
             # Top 4-stage horizontal timeline bar + bottom 5-card literature panorama (3 top + 2 bottom)
+            st_t_sz, st_d_sz = ("11.4pt", "10.5pt") if univ_mode else ("9.8pt", "8.6pt")
+            br_lead_sz, br_sub_sz, br_det_sz = ("11.8pt", "9.6pt", "11pt") if univ_mode else ("10.2pt", "8.4pt", "9.5pt")
             stages = unit.blocks[0].items[:4]
             stage_fills = ('rgb("#F1F5F9")', 'rgb("#E6EFF8")', 'rgb("#D5E4F4")', 'sd-primary')
             stage_cells = []
@@ -1250,25 +1389,33 @@ class TypstTouyingCompiler:
                 if idx > 0:
                     stage_cells.append('align(center + horizon)[#text(size: 13pt, weight: "bold", fill: sd-primary)[→]]')
                 is_last = idx == len(stages) - 1
-                bg_c = stage_fills[min(idx, 3)]
                 fg_t = "white" if is_last else "sd-primary"
-                fg_d = 'rgb("#DBEAFE")' if is_last else "sd-muted"
-                st_b = "none" if is_last else "0.6pt + sd-border"
+                fg_d = "white" if is_last else "sd-fg"
                 if isinstance(st, dict):
                     t_s = _typ_rich(str(st.get("claim") or st.get("title") or ""))
                     d_s = _typ_rich(str(st.get("detail") or st.get("text") or ""))
                 else:
                     t_s, d_s = _typ_rich(str(st)), ""
                 stage_cells.append(
-                    f'block(width: 100%, inset: (x: 9pt, y: 7pt), radius: 3pt, fill: {bg_c}, stroke: {st_b})['
-                    f'#text(font: sd-head-font, size: 9.8pt, weight: "bold", fill: {fg_t})[{t_s}]'
-                    + (f'\n#v(2pt)\n#text(size: 8.6pt, fill: {fg_d})[{d_s}]' if d_s else "")
+                    f'[#text(font: sd-head-font, size: {st_t_sz}, weight: "bold", fill: {fg_t})[{t_s}]'
+                    + (f'\n#v(2pt)\n#text(size: {st_d_sz}, fill: {fg_d})[{d_s}]' if d_s else "")
                     + ']'
                 )
-            col_tpl = ", ".join(["1fr" if i % 2 == 0 else "auto" for i in range(len(stage_cells))])
-            top_bar = f'#grid(columns: ({col_tpl}), column-gutter: 6pt, align: horizon,\n  ' + ",\n  ".join(stage_cells) + "\n)"
+            n_cells = len(stage_cells)
+            col_tpl = ", ".join(["1fr" if i % 2 == 0 else "auto" for i in range(n_cells)])
+            fills = "(" + ", ".join(stage_fills[min(i, 3)] for i in range(len(stages))) + ("," if len(stages) == 1 else "") + ")"
+            last_i = n_cells - 1
+            top_bar = (
+                f"#grid(columns: ({col_tpl}), column-gutter: 6pt, align: (x, _) => if calc.odd(x) {{ center + horizon }} else {{ left + top }},\n"
+                f"  inset: (x, _) => if calc.odd(x) {{ 0pt }} else {{ (x: 9pt, y: 7pt) }},\n"
+                f"  fill: (x, _) => if calc.odd(x) {{ none }} else {{ {fills}.at(calc.quo(x, 2)) }},\n"
+                f"  stroke: (x, _) => if calc.odd(x) or x == {last_i} {{ none }} else {{ 0.6pt + sd-border }},\n  "
+                + ",\n  ".join(stage_cells)
+                + "\n)"
+            )
             branches = unit.blocks[1].items[:5] if len(unit.blocks) >= 2 else []
-            def _branch_card(it: Any) -> str:
+
+            def _branch_cell(it: Any) -> str:
                 if isinstance(it, dict):
                     lead = _typ_rich(str(it.get("claim") or it.get("title") or ""))
                     sub = _typ_rich(str(it.get("sub") or it.get("refs") or ""))
@@ -1276,58 +1423,64 @@ class TypstTouyingCompiler:
                 else:
                     lead, sub, det = _typ_rich(str(it)), "", ""
                 return (
-                    f'block(width: 100%, inset: (x: 11pt, y: 8pt), fill: sd-surface, '
-                    f'stroke: (left: 2.8pt + sd-primary, top: 0.5pt + sd-border, bottom: 0.5pt + sd-border))['
-                    f'#text(font: sd-head-font, size: 10.2pt, weight: "bold", fill: sd-primary)[{lead}]'
-                    + (f'\n#v(2pt)\n#text(size: 8.4pt, fill: sd-subtle)[{sub}]' if sub else "")
-                    + (f'\n#v(4pt)\n#text(size: 9.5pt, fill: sd-fg)[{det}]' if det else "")
+                    f'[#text(font: sd-head-font, size: {br_lead_sz}, weight: "bold", fill: sd-primary)[{lead}]'
+                    + (f'\n#v(3pt)\n#text(size: {br_sub_sz}, fill: sd-muted)[{sub}]' if sub else "")
+                    + (f'\n#v(4pt)\n#text(size: {br_det_sz}, fill: sd-fg)[{det}]' if det else "")
                     + ']'
                 )
-            row1 = ",\n  ".join(_branch_card(it) for it in branches[:3])
-            row2 = ",\n  ".join(_branch_card(it) for it in branches[3:5])
-            bot_grid = (
-                f'#grid(columns: (1fr, 1fr, 1fr), column-gutter: 11pt, align: top,\n  {row1}\n)'
-                + (f'\n#v(9pt)\n#grid(columns: (1fr, 1fr), column-gutter: 11pt, align: top,\n  {row2}\n)' if row2 else "")
-            )
-            body_code = f"{top_bar}\n#v(8pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(8pt)\n{bot_grid}"
+
+            row1 = _card_row([_branch_cell(it) for it in branches[:3]], 3)
+            row2 = _card_row([_branch_cell(it) for it in branches[3:5]], 2) if len(branches) > 3 else ""
+            bot_grid = row1 + (f"\n#v(8pt)\n{row2}" if row2 else "")
+            body_code = f"{top_bar}\n#v(6pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(6pt)\n{bot_grid}"
         elif intent == "table_plus_2x2":
             # Top compact academic table + bottom 2x2 numbered scientific questions grid
+            q_t_sz, q_d_sz = ("12.3pt", "11.4pt") if univ_mode else ("10.0pt", "9.4pt")
             top_tbl = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, compact_stack=True)
             q_items = unit.blocks[1].items[:4] if len(unit.blocks) >= 2 else []
-            q_cards = []
+            q_cells = []
             for it in q_items:
                 if isinstance(it, dict):
                     qt = _typ_rich(str(it.get("claim") or it.get("title") or ""))
                     qd = _typ_rich(str(it.get("detail") or it.get("text") or ""))
                 else:
                     qt, qd = "", _typ_rich(str(it))
-                q_cards.append(
-                    f'block(width: 100%, inset: (x: 11pt, y: 7pt), fill: sd-surface, '
-                    f'stroke: (left: 2.8pt + sd-primary, top: 0.5pt + sd-border, bottom: 0.5pt + sd-border))['
-                    f'#text(font: sd-head-font, size: 10.0pt, weight: "bold", fill: sd-primary)[{qt}]'
-                    f'\n#v(3pt)\n#text(size: 9.4pt, fill: sd-fg)[{qd}]]'
+                q_cells.append(
+                    f'[#text(font: sd-head-font, size: {q_t_sz}, weight: "bold", fill: sd-primary)[{qt}]'
+                    f'\n#v(4pt)\n#text(size: {q_d_sz}, fill: sd-fg)[{qd}]]'
                 )
-            q_grid = "#grid(columns: (1fr, 1fr), column-gutter: 12pt, row-gutter: 8pt, align: top,\n  " + ",\n  ".join(q_cards) + "\n)"
-            body_code = f"{top_tbl}\n#v(7pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(7pt)\n{q_grid}"
+            q_grid = (
+                "#grid(columns: (1fr, 1fr), column-gutter: 12pt, row-gutter: 8pt, inset: (x: 11pt, y: 7pt), fill: sd-surface, align: top,\n"
+                "  stroke: (left: 2.8pt + sd-primary, top: 0.5pt + sd-border, bottom: 0.5pt + sd-border),\n  "
+                + ",\n  ".join(q_cells)
+                + "\n)"
+            )
+            body_code = f"{top_tbl}\n#v(8pt)\n#line(length: 100%, stroke: 0.5pt + sd-border)\n#v(8pt)\n{q_grid}"
         elif intent == "visual_top_columns_bottom":
             has_bottom_table = unit.blocks[1].type == "table"
-            top = self._render_block_typ(
-                unit.blocks[0], tokens, assets_dir, out_dir, horizontal_points=True, compact_stack=has_bottom_table
-            )
+            top_img = _static_img(unit.blocks[0]) if univ_mode else None
             bot = self._render_block_typ(
                 unit.blocks[1], tokens, assets_dir, out_dir, horizontal_points=True, compact_stack=has_bottom_table
             )
-            vgap = "4pt" if has_bottom_table else "10pt"
-            body_code = f'{top}\n#v({vgap})\n#line(length: 100%, stroke: 0.6pt + sd-border)\n#v({vgap})\n{bot}'
+            if top_img is not None:
+                body_code = f'#sd-figure-over("{_typ_str(top_img[0])}", {top_img[1]:.4f}, [{bot}])'
+            else:
+                top = self._render_block_typ(
+                    unit.blocks[0], tokens, assets_dir, out_dir, horizontal_points=True, compact_stack=has_bottom_table
+                )
+                vgap = "4pt" if has_bottom_table else "10pt"
+                body_code = f'{top}\n#v({vgap})\n#line(length: 100%, stroke: 0.6pt + sd-border)\n#v({vgap})\n{bot}'
         elif intent in {"visual_dominant_split", "table_plus_takeaways"}:
-            left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir)
+            left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, fit_region=univ_mode)
             right = "\n#v(12pt)\n".join(self._render_block_typ(b, tokens, assets_dir, out_dir, narrow=True) for b in unit.blocks[1:])
             r_wrap = f'block(width: 100%, stroke: (left: 0.6pt + sd-border), inset: (left: 16pt))[{right}]' if intent == "table_plus_takeaways" else f'[{right}]'
-            body_code = f"#grid(columns: (1.62fr, 1fr), column-gutter: 22pt, align: horizon,\n  [{left}],\n  {r_wrap},\n)"
+            body_code = f"#grid(columns: (1.62fr, 1fr), column-gutter: 22pt, align: {col_align},\n  [{left}],\n  {r_wrap},\n)"
         elif intent in {"two_column_compare", "code_plus_architecture"}:
             left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, narrow=True)
             right = "\n#v(12pt)\n".join(self._render_block_typ(b, tokens, assets_dir, out_dir, narrow=True) for b in unit.blocks[1:])
-            body_code = f"#grid(columns: (1fr, 1fr), column-gutter: 24pt, align: horizon,\n  [{left}],\n  block(width: 100%, stroke: (left: 0.6pt + sd-border), inset: (left: 18pt))[{right}],\n)"
+            grid_code = f"#grid(columns: (1fr, 1fr), column-gutter: 24pt, align: {col_align},\n  [{left}],\n  block(width: 100%, stroke: (left: 0.6pt + sd-border), inset: (left: 18pt))[{right}],\n)"
+            # University mode: both columns share one top edge; the pair sits a little above the vertical centre.
+            body_code = f"#v(1fr)\n{grid_code}\n#v(2.2fr)" if univ_mode else grid_code
         elif intent in {"formula_plus_intuition", "metrics_grid"}:
             is_top_visual = unit.blocks[0].type in {"visual_ref", "diagram_spec", "chart_spec"}
             has_thm = any(b.type == "theorem" for b in unit.blocks[1:])
@@ -1352,7 +1505,7 @@ class TypstTouyingCompiler:
         else:
             left = self._render_block_typ(unit.blocks[0], tokens, assets_dir, out_dir, narrow=True)
             right = self._render_block_typ(unit.blocks[1], tokens, assets_dir, out_dir, narrow=True)
-            body_code = f"#grid(columns: (1fr, 1fr), column-gutter: 22pt, align: horizon,\n  [{left}],\n  [{right}],\n)"
+            body_code = f"#grid(columns: (1fr, 1fr), column-gutter: 22pt, align: {col_align},\n  [{left}],\n  [{right}],\n)"
 
         footnote = "  ·  ".join(unit.footnote_citations[:3])
         if univ_mode:
