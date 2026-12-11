@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ScholarDeck Interactive Preview</title>
+<style>
+  :root {
+    --bg: #F5F7FC; --panel: #FFFFFF; --soft: #EBF0FA; --line: #C4D0EC;
+    --fg: #0A0E1C; --muted: #3C4764; --subtle: #566486;
+    --primary: #1020B8; --accent: #C2410C; --ok: #007A3C; --warn: #945404;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0A0D16; --panel: #101524; --soft: #161E34; --line: #2E3B60;
+      --fg: #F4F6FB; --muted: #A6B4D2; --subtle: #8292B4;
+      --primary: #6E92FF; --accent: #F59E0B; --ok: #34D399; --warn: #FBBF24;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--fg); padding: 14px; font-size: 13px; line-height: 1.5; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 12px; }
+  .kicker { font-family: Consolas, monospace; font-size: 10.5px; letter-spacing: 0.08em; color: var(--primary); font-weight: 700; text-transform: uppercase; }
+  h1 { font-size: 16px; font-weight: 700; margin-top: 2px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .badge { font-family: Consolas, monospace; font-size: 11px; padding: 2px 7px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+  .badge.ok { border-color: var(--ok); color: var(--ok); }
+  .badge.warn { border-color: var(--warn); color: var(--warn); }
+  .tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .tab { cursor: pointer; padding: 6px 12px; font-family: Consolas, monospace; font-size: 11.5px; background: transparent; color: var(--muted); border: 1px solid transparent; border-bottom: none; }
+  .tab.active { background: var(--panel); color: var(--fg); border-color: var(--line); font-weight: 700; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .card { background: var(--panel); border: 1px solid var(--line); padding: 10px 12px; box-shadow: 2px 2px 0 0 rgba(16, 32, 184, 0.14); }
+  .card-top { display: flex; justify-content: space-between; align-items: center; font-family: Consolas, monospace; font-size: 10.5px; color: var(--subtle); margin-bottom: 4px; }
+  .role-backup { color: var(--accent); font-weight: 700; }
+  .assertion { font-weight: 700; font-size: 13px; margin-bottom: 6px; color: var(--fg); }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .chip { font-family: Consolas, monospace; font-size: 10px; padding: 1px 5px; background: var(--soft); color: var(--muted); border: 1px solid var(--line); }
+  .notes { font-size: 11.5px; color: var(--muted); margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 5px; }
+  .list-item { background: var(--panel); border: 1px solid var(--line); padding: 8px 10px; margin-bottom: 6px; }
+  .empty { padding: 28px; text-align: center; color: var(--subtle); border: 1px dashed var(--line); }
+</style>
+</head>
+<body>
+  <div id="root"><div class="empty">Waiting for ScholarDeck Presentation IR payload...</div></div>
+<script>
+  let state = null;
+  let activeTab = "outline";
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function render() {
+    const root = document.getElementById("root");
+    if (!state) return;
+    const meta = state.meta || {};
+    const arc = state.narrative_arc || {};
+    const units = state.units_preview || [];
+    const audit = state.audit || {};
+    const issues = audit.issues || [];
+    const drops = arc.drop_list || [];
+    const estMin = audit.metrics?.estimated_minutes ?? 0;
+
+    let bodyHtml = "";
+    if (activeTab === "outline") {
+      bodyHtml = `<div class="grid">${units.map(u => `
+        <div class="card">
+          <div class="card-top">
+            <span>#${String(u.index).padStart(2, "0")} · ${esc(u.page_job)}</span>
+            <span class="${u.role === "backup" ? "role-backup" : ""}">${esc(u.role.toUpperCase())} · ${u.estimated_seconds}s</span>
+          </div>
+          <div class="assertion">${esc(u.assertion)}</div>
+          <div class="chips">
+            <span class="chip">${esc(u.layout_intent)}</span>
+            ${(u.block_types || []).map(b => `<span class="chip">${esc(b)}</span>`).join("")}
+            ${(u.evidence_refs || []).map(e => `<span class="chip">@${esc(e)}</span>`).join("")}
+          </div>
+          ${u.speaker_notes ? `<div class="notes">${esc(u.speaker_notes)}</div>` : ""}
+        </div>`).join("")}</div>`;
+    } else if (activeTab === "drops") {
+      bodyHtml = drops.length
+        ? drops.map(d => `<div class="list-item"><strong>${esc(d.item)}</strong> <span class="chip">${esc(d.action)}</span><div class="notes">${esc(d.reason)}</div></div>`).join("")
+        : `<div class="empty">No items recorded in drop_list yet.</div>`;
+    } else {
+      bodyHtml = issues.length
+        ? issues.map(i => `<div class="list-item"><span class="badge ${i.severity === "error" ? "warn" : ""}">${esc(i.severity.toUpperCase())} · ${esc(i.code)}</span> <strong style="margin-left:6px">${esc(i.message)}</strong>${i.fix_hint ? `<div class="notes">Fix: ${esc(i.fix_hint)}</div>` : ""}</div>`).join("")
+        : `<div class="empty">All academic design & grounding checks passed!</div>`;
+    }
+
+    root.innerHTML = `
+      <div class="header">
+        <div>
+          <div class="kicker">SCHOLARDECK · ${esc(meta.genre || "academic")} · DUAL-ENGINE IR</div>
+          <h1>${esc(meta.title || state.deck_id || "Presentation Preview")}</h1>
+          <div class="badges">
+            <span class="badge">${units.length} Slides</span>
+            <span class="badge">~${estMin} / ${meta.duration_minutes || 20} min</span>
+            <span class="badge">Theme: ${esc(meta.theme_id || "klein-academic")}</span>
+            <span class="badge ${audit.passed ? "ok" : "warn"}">Audit: ${audit.score ?? 100}/100</span>
+          </div>
+        </div>
+      </div>
+      <div class="tabs">
+        <button class="tab ${activeTab === "outline" ? "active" : ""}" onclick="setTab('outline')">Outline (${units.length})</button>
+        <button class="tab ${activeTab === "drops" ? "active" : ""}" onclick="setTab('drops')">Drop List (${drops.length})</button>
+        <button class="tab ${activeTab === "audit" ? "active" : ""}" onclick="setTab('audit')">Design Audit (${issues.length})</button>
+      </div>
+      ${bodyHtml}
+    `;
+  }
+
+  window.setTab = function(t) { activeTab = t; render(); };
+
+  // SEP-1865 MCP App JSON-RPC host bridge
+  window.addEventListener("message", (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+    if (msg.method === "ui/notifications/tool-result" && msg.params) {
+      const sc = msg.params.structuredContent || msg.params;
+      if (sc && (sc.units_preview || sc.meta)) {
+        state = sc;
+        render();
+      } else if (Array.isArray(msg.params.content)) {
+        for (const item of msg.params.content) {
+          if (item.type === "text") {
+            try { state = JSON.parse(item.text); render(); break; } catch (_) {}
+          }
+        }
+      }
+    }
+  });
+  try {
+    window.parent.postMessage({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appInfo: { name: "scholar-deck-preview", version: "0.2.0" }, appCapabilities: {} } }, "*");
+  } catch (_) {}
+</script>
+</body>
+</html>

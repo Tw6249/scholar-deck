@@ -1,0 +1,10 @@
+{
+  "name": "scholar-deck",
+  "version": "0.4.1",
+  "description": "Evidence-grounded dual-engine (Native Editable PPTX + Typst Touying PDF) academic & technical presentation plugin with OMML/Typst math, embedded MP4 playback control, ISO-29500 XSD QA, and Windows PowerPoint COM Bridge.",
+  "author": {
+    "name": "Tw6249"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

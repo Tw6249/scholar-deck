@@ -1,0 +1,13 @@
+{
+  "name": "scholar-deck",
+  "displayName": "ScholarDeck",
+  "version": "0.4.1",
+  "description": "Evidence-grounded academic & technical presentation engine (v0.4.1): ingests papers (LaTeX/.aux/PDF) and codebases with ground-truth numbering verification, designs Assertion-Evidence decks with native OMML/Typst math, PowerPoint Sections, Fade animations, embedded MP4 autoplay/loop/click-pause media, ISO-29500 XSD + Windows PowerPoint COM QA.",
+  "author": "Tw6249",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "基于这篇论文和当前代码仓库，规划一份 25 分钟博士答辩 PPT（同步生成 PPTX + Typst Touying）",
+    "梳理本周代码改动与实验日志，做一份 12 页组会汇报（包含失败案例分析与待讨论问题）",
+    "从当前论文提炼 Assertion-Evidence 架构，生成顶会 10 分钟 Oral 演示与 A0 学术海报"
+  ]
+}

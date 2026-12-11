@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "scholar-deck": {
+      "command": "scholar-deck-mcp",
+      "args": []
+    }
+  }
+}
